@@ -189,6 +189,14 @@ $season_setup_nonce = wp_create_nonce( Subsales_Season_Setup::NONCE );
         load(step);
     });
 
+    // Opened from elsewhere (the Users page's Import Data) straight onto a
+    // step, so there is one import for kids rather than two.
+    var wanted = parseInt(new URLSearchParams(window.location.search).get('season_step'), 10);
+    if (wanted >= 1 && wanted <= TOTAL) {
+        step = wanted;
+        $(function(){ $('#subsales-newseason-open').trigger('click'); });
+    }
+
     function close() { $modal.hide(); say(''); }
 
     // Scoped strictly to this modal - the campaigns page binds close-on-click to

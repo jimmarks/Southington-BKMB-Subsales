@@ -3,7 +3,7 @@
  * Plugin Name: Subsales Management
  * Plugin URI: https://github.com/jimmarks/Southington-BKMB-Subsales
  * Description: A comprehensive order management system for mobile app synchronization with WordPress backend. Includes multi-team management, Google Maps integration, and professional admin interface. ⚠️ WARNING: By default, deleting this plugin will permanently remove ALL data. Configure deletion settings in BKMB Subsales → Settings.
- * Version: 3.81.2
+ * Version: 3.81.3
  * Author: Jim Marks
  * Author URI: https://github.com/jimmarks
  * Requires at least: 5.0
@@ -34,7 +34,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 // ---- Plugin constants ----
-if ( ! defined( 'SUBSALES_VERSION' ) ) define( 'SUBSALES_VERSION', '3.81.2' );
+if ( ! defined( 'SUBSALES_VERSION' ) ) define( 'SUBSALES_VERSION', '3.81.3' );
 if ( ! defined( 'SUBSALES_PLUGIN_URL' ) ) define( 'SUBSALES_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 if ( ! defined( 'SUBSALES_PLUGIN_PATH' ) ) define( 'SUBSALES_PLUGIN_PATH', plugin_dir_path( __FILE__ ) );
 if ( ! defined( 'SUBSALES_PLUGIN_BASENAME' ) ) define( 'SUBSALES_PLUGIN_BASENAME', plugin_basename( __FILE__ ) );
@@ -8372,15 +8372,22 @@ function ss_teams_page() {
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
             <h1 style="margin: 0;">User &amp; Team Management</h1>
             <div>
-                <a href="<?php echo admin_url( 'admin-post.php?action=subsales_export_users_teams&export_type=template' ); ?>" class="button" style="margin-right: 8px;">
+                <?php
+                // These used to drive the older TEAMS/USERS importer, a second
+                // import that disagreed with Set Up Season's. They now use the
+                // season's own seller sheet and its import, so there is one
+                // way in for kids. The older importer's code is left in place,
+                // unlinked.
+                ?>
+                <a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=subsales_roster_template' ), 'subsales_roster_template' ) ); ?>" class="button" style="margin-right: 8px;">
                     📄 Download Template
                 </a>
-                <a href="<?php echo admin_url( 'admin-post.php?action=subsales_export_users_teams&export_type=current' ); ?>" class="button button-secondary" style="margin-right: 8px;">
+                <a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=subsales_roster_export' ), 'subsales_roster_export' ) ); ?>" class="button button-secondary" style="margin-right: 8px;">
                     📥 Export Current Data
                 </a>
-                <button type="button" class="button button-primary" onclick="document.getElementById('subsales-import-form').style.display='block';">
+                <a href="<?php echo esc_url( admin_url( 'admin.php?page=subsales-settings&season_step=3#tab-season_setup' ) ); ?>" class="button button-primary">
                     📤 Import Data
-                </button>
+                </a>
             </div>
         </div>
         
