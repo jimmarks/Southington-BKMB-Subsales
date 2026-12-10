@@ -393,7 +393,7 @@ class Subsales_Admin_App {
 			'today'     => $today,
 			'days'      => $days,
 			'totals'    => $t,
-			'unread'    => Subsales_SMS_Inbound::unread_count(),
+			'unread'    => self::unread_since( self::season_start_utc() ),
 			'as_of'     => time(),
 		) );
 	}
@@ -403,13 +403,17 @@ class Subsales_Admin_App {
 	// ------------------------------------------------------------------
 
 	/** phone => array of this season's orders for that number, newest first. */
-	private static function orders_by_phone() {
+	private static function orders_by_phone( $all_seasons = false ) {
 		global $wpdb;
 		$map  = array();
-		$rows = $wpdb->get_results( $wpdb->prepare(
-			"SELECT id, order_id, order_data FROM {$wpdb->prefix}ss_orders WHERE season_id = %d AND deleted = 0 ORDER BY id DESC",
-			intval( Subsales_Database::current_season_id() )
-		), ARRAY_A );
+		// Order links stay this season (that is what can be edited here); a
+		// name for last year's customer can come from any season.
+		$rows = $all_seasons
+			? $wpdb->get_results( "SELECT id, order_id, order_data FROM {$wpdb->prefix}ss_orders WHERE deleted = 0 ORDER BY id DESC", ARRAY_A )
+			: $wpdb->get_results( $wpdb->prepare(
+				"SELECT id, order_id, order_data FROM {$wpdb->prefix}ss_orders WHERE season_id = %d AND deleted = 0 ORDER BY id DESC",
+				intval( Subsales_Database::current_season_id() )
+			), ARRAY_A );
 		foreach ( (array) $rows as $r ) {
 			$d = json_decode( $r['order_data'], true );
 			if ( ! is_array( $d ) ) {
@@ -437,10 +441,50 @@ class Subsales_Admin_App {
 		return $map;
 	}
 
-	public static function rest_conversations() {
+	/**
+	 * When the current season began, in UTC - the same clock texts are stored
+	 * on (enqueue() writes current_time('mysql', true)). '' if unknown, which
+	 * means "show everything" rather than "show nothing".
+	 */
+	private static function season_start_utc() {
 		global $wpdb;
-		$convos = (array) subsales_messages_convo_query();
-		$orders = self::orders_by_phone();
+		return (string) $wpdb->get_var( $wpdb->prepare(
+			"SELECT created_at FROM {$wpdb->prefix}ss_seasons WHERE id = %d",
+			intval( Subsales_Database::current_season_id() )
+		) );
+	}
+
+	/** Texts are stored in UTC already; never run them through the site offset. */
+	private static function utc_ts( $datetime ) {
+		return $datetime ? strtotime( $datetime . ' UTC' ) : 0;
+	}
+
+	/** Unread texts from customers, optionally only since a point in time. */
+	private static function unread_since( $since ) {
+		global $wpdb;
+		$sql = "SELECT COUNT(*) FROM {$wpdb->prefix}ss_sms_messages WHERE direction = 'in' AND read_at IS NULL";
+		return (int) ( $since !== '' ? $wpdb->get_var( $wpdb->prepare( $sql . ' AND created_at >= %s', $since ) ) : $wpdb->get_var( $sql ) );
+	}
+
+	/**
+	 * Conversations for this season by default: anyone texted, or who texted
+	 * us, since the season began. scope=all shows every conversation ever,
+	 * for looking someone up from last year.
+	 */
+	public static function rest_conversations( $request = null ) {
+		global $wpdb;
+		$scope  = ( $request && $request->get_param( 'scope' ) === 'all' ) ? 'all' : 'season';
+		$start  = self::season_start_utc();
+		$since  = ( $scope === 'season' ) ? $start : '';
+		$msgs   = $wpdb->prefix . 'ss_sms_messages';
+		$where  = "phone <> ''" . ( $since !== '' ? $wpdb->prepare( ' AND created_at >= %s', $since ) : '' );
+		$convos = (array) $wpdb->get_results(
+			"SELECT phone, MAX(id) AS last_id, MAX(created_at) AS last_at,
+			        SUM(CASE WHEN direction = 'in' AND read_at IS NULL THEN 1 ELSE 0 END) AS unread
+			   FROM {$msgs} WHERE {$where} GROUP BY phone LIMIT 300",
+			ARRAY_A
+		);
+		$orders = self::orders_by_phone( true );
 
 		$ids = array();
 		foreach ( $convos as $c ) {
@@ -465,14 +509,22 @@ class Subsales_Admin_App {
 				'phone'   => $c['phone'],
 				'name'    => isset( $orders[ $phone ][0] ) ? $orders[ $phone ][0]['customer'] : '',
 				'preview' => $m ? ( ( $m['direction'] === 'out' ? 'You: ' : '' ) . wp_html_excerpt( $m['body'], 70, '…' ) ) : '',
-				'last_at' => strtotime( get_gmt_from_date( $c['last_at'] ) . ' UTC' ),
+				'last_at' => self::utc_ts( $c['last_at'] ),
 				'unread'  => intval( $c['unread'] ),
 			);
 		}
 		// Newest activity first - the phone's own Messages order.
 		usort( $out, function( $a, $b ) { return $b['last_at'] - $a['last_at']; } );
 
-		return rest_ensure_response( array( 'conversations' => $out, 'unread' => Subsales_SMS_Inbound::unread_count() ) );
+		$season_unread = self::unread_since( $start );
+		return rest_ensure_response( array(
+			'conversations' => $out,
+			'scope'         => $scope,
+			'unread'        => $season_unread,
+			// Waiting from before this season: easy to miss once the list is
+			// scoped, so the screen says so and offers the All view.
+			'older_unread'  => max( 0, self::unread_since( '' ) - $season_unread ),
+		) );
 	}
 
 	public static function rest_thread( $request ) {
@@ -501,7 +553,7 @@ class Subsales_Admin_App {
 				'out'    => $r['direction'] === 'out',
 				'body'   => (string) $r['body'],
 				'status' => $r['status'],
-				'at'     => strtotime( get_gmt_from_date( $r['created_at'] ) . ' UTC' ),
+				'at'     => self::utc_ts( $r['created_at'] ),
 			);
 		}
 
@@ -509,12 +561,16 @@ class Subsales_Admin_App {
 			"SELECT opted_out_at FROM {$wpdb->prefix}ss_sms_contacts WHERE phone = %s", $phone
 		) );
 		$orders = self::orders_by_phone();
+		$named  = self::orders_by_phone( true );
 
 		return rest_ensure_response( array(
 			'phone'     => $phone,
-			'name'      => isset( $orders[ $phone ][0] ) ? $orders[ $phone ][0]['customer'] : '',
+			'name'      => isset( $named[ $phone ][0] ) ? $named[ $phone ][0]['customer'] : '',
 			'messages'  => $out,
 			'opted_out' => ! empty( $opted ),
+			// The whole history stays in the thread - last season's messages are
+			// context for this one - with a marker where this season begins.
+			'season_start' => self::utc_ts( self::season_start_utc() ),
 			'orders'    => $orders[ $phone ] ?? array(),
 		) );
 	}

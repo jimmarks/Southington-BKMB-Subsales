@@ -7,7 +7,7 @@
 
   var cfg = window.SUBSALES_ADMIN || {};
   var root = document.getElementById('app');
-  var state = { tab: 'dash', day: '', days: [], unread: 0, chat: null, order: null, q: '', pay: '', oday: '' };
+  var state = { tab: 'dash', day: '', days: [], unread: 0, chat: null, order: null, q: '', pay: '', oday: '', tscope: 'season' };
   var timers = [];
 
   // ---- small helpers ------------------------------------------------------
@@ -272,12 +272,27 @@
   function viewTexts() {
     clearTimers();
     var list = h('div', { class: 'list' }, [h('div', { class: 'empty', text: 'Loading…' })]);
-    page([bar('Texts', null), list]);
+    var notice = h('div', {});
+    function scopeBtn(val, label) {
+      return h('button', { type: 'button', class: state.tscope === val ? 'on' : '', 'aria-pressed': state.tscope === val ? 'true' : 'false', text: label,
+        onclick: function () { state.tscope = val; render(); } });
+    }
+    page([bar('Texts', null), h('div', { class: 'search' }, [h('div', { class: 'chips', style: 'margin-top:0' }, [scopeBtn('season', 'This season'), scopeBtn('all', 'All seasons')])]), notice, list]);
 
     function load() {
-      api('/admin-app/conversations').then(function (d) {
+      api('/admin-app/conversations?scope=' + state.tscope).then(function (d) {
         state.unread = d.unread;
-        if (!d.conversations.length) { list.replaceChildren(h('div', { class: 'empty', text: 'No texts yet.' })); return; }
+        notice.replaceChildren(d.scope === 'season' && d.older_unread > 0
+          ? h('div', { class: 'pad' }, [h('div', { class: 'banner warn' }, [
+              d.older_unread + ' unread from before this season. ',
+              h('button', { type: 'button', text: 'Show all seasons', onclick: function () { state.tscope = 'all'; render(); } })
+            ])])
+          : '');
+        if (!d.conversations.length) {
+          list.replaceChildren(h('div', { class: 'empty', text: d.scope === 'season' ? 'No texts yet this season.' : 'No texts yet.' }));
+          root.replaceChild(tabs(), root.lastChild);
+          return;
+        }
         list.replaceChildren.apply(list, d.conversations.map(function (c) {
           return h('button', { type: 'button', class: 'item' + (c.unread ? ' unread' : ''),
             onclick: function () { state.chat = c.phone; render(); } }, [
@@ -328,7 +343,12 @@
         var newest = d.messages.length ? d.messages[d.messages.length - 1].id : 0;
         if (newest !== lastId) {
           var kids = [], prev = 0;
+          var marked = false;
           d.messages.forEach(function (m) {
+            if (!marked && d.season_start && m.at >= d.season_start && prev && prev < d.season_start) {
+              kids.push(h('div', { class: 'stamp season', text: 'This season' }));
+              marked = true;
+            }
             if (m.at - prev > 3600) { kids.push(h('div', { class: 'stamp', text: whenFull(m.at) })); }
             prev = m.at;
             var failed = m.out && (m.status === 'failed' || m.status === 'skipped');
