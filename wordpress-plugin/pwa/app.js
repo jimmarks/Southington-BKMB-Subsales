@@ -846,9 +846,58 @@
     }
     html += '</div>';
 
+    html += '<div class="dm-handoff"><button type="button" id="dmHandoff" class="sm-btn">Hand off to another driver</button>' +
+            '<p>Leaving early? Add the adult taking over so they get this screen too.</p></div>';
+
     el.innerHTML = html;
+    const ho = qs('#dmHandoff'); if (ho) ho.onclick = function(){ driverHandoffDialog(t.total); };
     driverUpdateClock();
     driverWireEvents();
+  }
+
+  // Hand the day to another adult. They become a second driver for this
+  // team today; nobody is removed. Lives outside #driverMoney because that
+  // panel re-renders every minute.
+  function driverHandoffDialog(total){
+    const old = qs('#dmHandoffModal'); if (old) old.remove();
+    const d = document.createElement('div');
+    d.id = 'dmHandoffModal';
+    d.className = 'dm-modal';
+    d.innerHTML = '<form class="dm-modal-card" role="dialog" aria-modal="true" aria-labelledby="dmHoTitle" novalidate>' +
+      '<h2 id="dmHoTitle">Hand off to another driver</h2>' +
+      '<p class="dm-ho-money">Before you go, count the cash and checks together. Right now you should have <strong>' + dmMoney(total) + '</strong>.</p>' +
+      '<label>Their first and last name<input name="name" autocomplete="off" required></label>' +
+      '<label>Their phone number<input name="phone" type="tel" inputmode="tel" autocomplete="off" required></label>' +
+      '<p class="dm-ho-err" role="alert"></p>' +
+      '<p class="dm-ho-help">They then open this app and sign in with that name and phone number.</p>' +
+      '<div class="dm-modal-btns"><button type="button" class="sm-btn dm-ho-cancel">Cancel</button><button type="submit" class="sm-btn dm-ho-go">Add driver</button></div>' +
+      '</form>';
+    document.body.appendChild(d);
+    const f = d.querySelector('form');
+    const err = d.querySelector('.dm-ho-err');
+    d.querySelector('.dm-ho-cancel').onclick = function(){ d.remove(); };
+    f.name.focus();
+    f.onsubmit = async function(e){
+      e.preventDefault();
+      err.textContent = '';
+      const btn = d.querySelector('.dm-ho-go'); btn.disabled = true; btn.textContent = 'Adding…';
+      try {
+        const h = driverHeaders();
+        h['Content-Type'] = 'application/json';
+        h['X-App-Token'] = localStorage.getItem('appToken') || '';
+        const r = await fetch((apiBase ? apiBase : '/wp-json/order-manager/v1') + '/driver/handoff', { method: 'POST', headers: h, body: JSON.stringify({ name: f.name.value, phone: f.phone.value }) });
+        const j = await r.json().catch(function(){ return {}; });
+        if (!r.ok) throw new Error(j.message || 'Could not add the driver. Try again.');
+        f.innerHTML = '<h2>Done</h2><p><strong>' + escapeHtml(f.name.value) + '</strong> is now a driver for this team today.</p>' +
+          '<p>Drivers today: ' + escapeHtml((j.drivers || []).join(', ')) + '</p>' +
+          '<p class="dm-ho-help">Have them open this app and sign in with their name and phone number.</p>' +
+          '<div class="dm-modal-btns"><button type="button" class="sm-btn dm-ho-close">Close</button></div>';
+        f.querySelector('.dm-ho-close').onclick = function(){ d.remove(); };
+      } catch(ex) {
+        err.textContent = ex.message;
+        btn.disabled = false; btn.textContent = 'Add driver';
+      }
+    };
   }
 
   function renderDriverDrill(seller, products){
@@ -2765,6 +2814,7 @@
           localStorage.setItem('driverTeamIds', JSON.stringify(dt.map(String)));
         } catch(e){}
         try { localStorage.setItem('userPhone', phoneDigits); } catch(e){}
+        try { if (data.user && data.user.app_token) localStorage.setItem('appToken', data.user.app_token); } catch(e){}
         
         // Store team member authentication credentials for PUT requests
         try { localStorage.setItem('memberEmail', data.user.email || ''); } catch(e){}
@@ -4723,6 +4773,7 @@
         // older version; nothing writes it any more.
         localStorage.removeItem('userRole');
         localStorage.removeItem('driverTeamIds');
+        localStorage.removeItem('appToken');
         // Tear down the driver money view so the next login starts clean.
         try{ driverExitMode(); }catch(e){}
         // ...and put the header back to its logged-out state.

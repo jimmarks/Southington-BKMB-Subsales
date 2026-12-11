@@ -728,3 +728,15 @@ body.sm-modal-open{ overflow:hidden; }
 }
 .paid-lock-card strong{ display:block; font-size:1rem; margin-bottom:4px; color:#7a4b00; }
 .paid-lock-card a{ color:#0b62c4; font-weight:600; white-space:nowrap; }
+.dm-handoff{margin:18px 0 8px;padding:12px;border:1px dashed #cbd5e1;border-radius:10px;text-align:center}
+.dm-handoff p{margin:6px 0 0;color:#64748b;font-size:.85rem}
+.dm-modal{position:fixed;inset:0;z-index:10000;background:rgba(15,23,42,.5);display:flex;align-items:flex-end;justify-content:center}
+.dm-modal-card{width:100%;max-width:520px;background:#fff;border-radius:14px 14px 0 0;padding:18px 16px calc(16px + env(safe-area-inset-bottom));display:grid;gap:10px;box-sizing:border-box}
+.dm-modal-card h2{margin:0;font-size:1.15rem}
+.dm-modal-card p{margin:0}
+.dm-modal-card label{display:grid;gap:4px;font-weight:600}
+.dm-modal-card input{font:inherit;padding:12px;border:1px solid #cbd5e1;border-radius:8px}
+.dm-ho-money{background:#fef3c7;border:1px solid #fcd34d;border-radius:8px;padding:8px 10px}
+.dm-ho-err{color:#b91c1c;min-height:1em}
+.dm-ho-help{color:#64748b;font-size:.85rem}
+.dm-modal-btns{display:flex;justify-content:space-between;gap:8px}

@@ -178,6 +178,33 @@
 
   function page(kids) { root.replaceChildren.apply(root, [].concat(kids, [tabs()])); }
 
+  // ---- add a driver for today (hand-off when the first driver has left) ----
+
+  function addDriver(team, done) {
+    var err = h('p', { class: 'err', role: 'alert' });
+    var name = h('input', { autocomplete: 'off', required: true });
+    var phone = h('input', { type: 'tel', inputmode: 'tel', autocomplete: 'off', required: true });
+    var go = h('button', { type: 'submit', class: 'primary', text: 'Add driver' });
+    var wrap = h('div', { class: 'modal' });
+    var form = h('form', { class: 'sheet', novalidate: true, onsubmit: function (e) {
+      e.preventDefault();
+      err.textContent = ''; go.disabled = true;
+      api('/admin-app/drivers', { method: 'POST', body: { team_id: team.team_id, name: name.value, phone: phone.value } }).then(function (r) {
+        wrap.remove(); toast('Drivers for ' + team.team + ': ' + r.drivers.join(', ')); done();
+      }).catch(function (e2) { err.textContent = e2.message; go.disabled = false; });
+    } }, [
+      h('h2', { text: 'Add a driver — ' + team.team }),
+      h('p', { text: 'They become a driver for this team today. Nobody is removed. They then sign in to the sales app with this name and phone number.' }),
+      h('label', {}, ['First and last name', name]),
+      h('label', {}, ['Phone number', phone]),
+      err,
+      h('div', { class: 'btns' }, [h('button', { type: 'button', text: 'Cancel', onclick: function () { wrap.remove(); } }), go])
+    ]);
+    wrap.appendChild(form);
+    document.body.appendChild(wrap);
+    name.focus();
+  }
+
   // ---- dashboard ----------------------------------------------------------
 
   function viewDash() {
@@ -237,9 +264,21 @@
         moneyRows.push(row(t.refunded_count + ' refunded (not counted)', money(t.refunded_amount)));
       }
 
+      var driversCard = null;
+      if (d.drivers && d.drivers.length) {
+        driversCard = h('div', { class: 'card' }, [h('div', { class: 'row' }, [h('span', { class: 'k', text: 'Drivers today' })])].concat(
+          d.drivers.map(function (x) {
+            return h('div', { class: 'row drv' }, [
+              h('span', { class: 'k' }, [x.team, h('small', { text: x.drivers.length ? x.drivers.join(', ') : 'No driver' })]),
+              h('button', { type: 'button', class: 'mini', text: 'Add driver', onclick: function () { addDriver(x, load); } })
+            ]);
+          })));
+      }
+
       body.replaceChildren(
         strip, days,
         h('div', { class: 'card' }, [row('Orders', String(t.orders), 'big')]),
+        driversCard,
         prods.length ? h('div', { class: 'card' }, prods) : h('div', { class: 'card' }, [h('div', { class: 'row' }, [h('span', { class: 'k', text: 'No subs sold yet' })])]),
         h('div', { class: 'card' }, moneyRows),
         stamp

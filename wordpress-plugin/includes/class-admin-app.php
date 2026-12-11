@@ -192,6 +192,9 @@ class Subsales_Admin_App {
 			array( 'methods' => 'GET', 'callback' => array( __CLASS__, 'rest_order' ), 'permission_callback' => $can ),
 			array( 'methods' => 'PUT', 'callback' => array( __CLASS__, 'rest_order_save' ), 'permission_callback' => $can ),
 		) );
+		register_rest_route( $ns, '/admin-app/drivers', array(
+			'methods' => 'POST', 'callback' => array( __CLASS__, 'rest_add_driver' ), 'permission_callback' => $can,
+		) );
 		register_rest_route( $ns, '/admin-app/orders/(?P<id>\d+)/lock', array(
 			'methods' => 'POST', 'callback' => array( __CLASS__, 'rest_lock' ), 'permission_callback' => $can,
 		) );
@@ -394,8 +397,46 @@ class Subsales_Admin_App {
 			'days'      => $days,
 			'totals'    => $t,
 			'unread'    => self::unread_since( self::season_start_utc() ),
+			'drivers'   => $day === $today ? self::drivers_today() : null,
 			'as_of'     => time(),
 		) );
+	}
+
+	/** Every team selling today and who is driving it. */
+	private static function drivers_today() {
+		global $wpdb;
+		$rows = $wpdb->get_results( $wpdb->prepare(
+			"SELECT DISTINCT s.team_id, s.campaign_id, t.name
+			   FROM {$wpdb->prefix}ss_signups s
+			   JOIN {$wpdb->prefix}ss_campaigns c ON c.id = s.campaign_id
+			   JOIN {$wpdb->prefix}ss_teams t ON t.id = s.team_id
+			  WHERE c.campaign_date = %s AND s.status = 'active'
+			  ORDER BY t.name",
+			current_time( 'Y-m-d' )
+		), ARRAY_A );
+		$out = array();
+		foreach ( $rows as $r ) {
+			$out[] = array( 'team_id' => intval( $r['team_id'] ), 'campaign_id' => intval( $r['campaign_id'] ), 'team' => $r['name'],
+				'drivers' => Subsales_Driver_Handoff::drivers_for( intval( $r['team_id'] ), intval( $r['campaign_id'] ) ) );
+		}
+		return $out;
+	}
+
+	/** Add a driver to a team for today - when the first driver has already left. */
+	public static function rest_add_driver( $request ) {
+		global $wpdb;
+		$team_id     = intval( $request->get_param( 'team_id' ) );
+		$campaign_id = (int) $wpdb->get_var( $wpdb->prepare(
+			"SELECT s.campaign_id FROM {$wpdb->prefix}ss_signups s JOIN {$wpdb->prefix}ss_campaigns c ON c.id = s.campaign_id
+			  WHERE s.team_id = %d AND c.campaign_date = %s AND s.status = 'active' LIMIT 1",
+			$team_id, current_time( 'Y-m-d' )
+		) );
+		if ( ! $campaign_id ) {
+			return new WP_Error( 'not_today', 'That team is not selling today.', array( 'status' => 400 ) );
+		}
+		$res = Subsales_Driver_Handoff::add_driver( $team_id, $campaign_id, $request->get_param( 'name' ), $request->get_param( 'phone' ),
+			0, wp_get_current_user()->display_name . ' (admin)' );
+		return is_wp_error( $res ) ? $res : rest_ensure_response( $res );
 	}
 
 	// ------------------------------------------------------------------

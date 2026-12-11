@@ -313,7 +313,10 @@ class Subsales_Teams {
                     'name' => $user['name'],
                     'email' => $user['email'],
                     'phone' => $user['phone'],
-                    'driver_team_ids' => $driver_team_ids
+                    'driver_team_ids' => $driver_team_ids,
+                    // Signed proof of who signed in, for calls that must not
+                    // trust X-User-ID alone (the driver hand-off).
+                    'app_token' => Subsales_App_Token::issue( intval( $user['id'] ) )
                 ),
                 'teams' => $teams,
                 'selected_team' => $selected_team,
