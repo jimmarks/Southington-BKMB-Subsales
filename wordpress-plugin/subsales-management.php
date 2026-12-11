@@ -76,6 +76,7 @@ require_once SUBSALES_PLUGIN_PATH . 'includes/class-driver-signup.php';
 require_once SUBSALES_PLUGIN_PATH . 'includes/class-admin-app.php';
 require_once SUBSALES_PLUGIN_PATH . 'includes/class-driver-handoff.php';
 require_once SUBSALES_PLUGIN_PATH . 'includes/class-routes.php'; // sales maps prototype (dev only)
+require_once SUBSALES_PLUGIN_PATH . 'includes/class-dev-portal.php'; // /portal-dev/ - driver Route screen trial
 require_once SUBSALES_PLUGIN_PATH . 'includes/class-admin-pages.php';
 require_once SUBSALES_PLUGIN_PATH . 'includes/class-ajax-handlers.php';
 require_once SUBSALES_PLUGIN_PATH . 'includes/class-zip-boundary.php';
@@ -124,6 +125,7 @@ Subsales_Driver_Signup::init();
 Subsales_Admin_App::init();
 Subsales_Routes::init();
 Subsales_Driver_Handoff::init();
+Subsales_Dev_Portal::init();
 
 // Initialize Admin Pages
 Subsales_Admin_Pages::init();
