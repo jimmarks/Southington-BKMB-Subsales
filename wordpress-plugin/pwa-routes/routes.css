@@ -88,3 +88,4 @@
 #ssr-toast.bad { background: #b3261e; }
 @media (prefers-reduced-motion: reduce) { #ssr-toast { transition: none; } }
 @media (max-width: 1100px) { .ssr-body { grid-template-columns: 1fr; height: auto; } .ssr-map { height: 60vh; } .ssr-side { height: 70vh; } }
+.ssr-src { margin: 0 0 8px; padding: 6px 10px; background: #f0f6fc; border: 1px solid #c5d9ed; border-radius: 4px; }

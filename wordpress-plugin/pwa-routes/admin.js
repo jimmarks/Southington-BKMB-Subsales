@@ -130,7 +130,16 @@
 		var done = d.pieces.filter(function (p) { return p.status === 'done'; }).length;
 		var ratio = c.demand ? Math.min(1.5, c.walkable / c.demand) : 1;
 		var short = c.shortfall > 0;
+		var pl = S.plans.filter(function (x) { return +x.id === +S.plan; })[0] || {};
+		var season = pl.season || ('Season ' + d.plan.season_id);
+		if (!c.days.length) {
+			el.innerHTML = '<p class="ssr-src">Counts use sign-ups for the <b>' + esc(season) + '</b> season.</p>' +
+				'<div class="ssr-cap ok"><div class="ssr-cap-h">No kids signed up for ' + esc(season) + ' yet</div>' +
+				'<p>' + num(c.walkable) + ' walkable houses across ' + d.maps.length + ' maps. The check fills in as kids sign up.</p></div>' + legend();
+			return;
+		}
 		el.innerHTML =
+			'<p class="ssr-src">Counts use sign-ups for the <b>' + esc(season) + '</b> season.</p>' +
 			'<div class="ssr-cap ' + (short ? 'short' : 'ok') + '">' +
 				'<div class="ssr-cap-h">' + (short ? 'Not enough town for this many kids' : 'Enough town for everyone') + '</div>' +
 				'<div class="ssr-cap-bar"><span style="width:' + Math.round(Math.min(1, ratio) * 100) + '%"></span></div>' +
