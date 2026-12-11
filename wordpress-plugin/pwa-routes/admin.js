@@ -363,11 +363,16 @@
 		if (!S.data) { el.innerHTML = ''; return; }
 		el.innerHTML = '<div class="ssr-row"><label>Sale day <select id="ssr-day">' +
 			S.data.days.map(function (d) { return '<option value="' + d.id + '">' + esc(fmtDate(d.date)) + '</option>'; }).join('') +
-			'</select></label><label class="ssr-chk"><input type="checkbox" id="ssr-actual"> Show where teams really sold</label></div><div id="ssr-ho"></div>';
+			'</select></label><label class="ssr-chk"><input type="checkbox" id="ssr-actual"> Show where teams really sold</label>' +
+			'<label class="ssr-chk"><input type="checkbox" id="ssr-live"> Show drivers (live)</label></div><div id="ssr-ho"></div>';
 		var day = $('#ssr-day');
 		if (S.day) { day.value = S.day; }
 		day.onchange = function () { S.day = +day.value; loadHandout(); if ($('#ssr-actual').checked) { loadActual(); } };
 		$('#ssr-actual').onchange = function () { if (this.checked) { loadActual(); } else { gActual.clearLayers(); } };
+		$('#ssr-live').onchange = function () {
+			clearInterval(S.liveT); gLive.clearLayers();
+			if (this.checked) { loadLive(); S.liveT = setInterval(loadLive, 60000); }
+		};
 		S.day = +day.value;
 		loadHandout();
 	}
@@ -383,16 +388,21 @@
 				'<table class="ssr-t ssr-ho"><thead><tr><th>Team</th><th>Kids</th><th>Houses</th><th>Maps</th></tr></thead><tbody>' +
 				h.teams.map(function (t) {
 					var saved = h.saved[t.team_id];
+					var mine = (h.rows || []).filter(function (r) { return r.team_id === t.team_id; });
 					var nums = saved ? saved.map(function (id) { return byId[id] ? byId[id].number : '?'; }) : t.maps.map(function (m) { return m.number + (m.shared ? '' : ''); });
 					return '<tr data-team="' + t.team_id + '"><td><b>' + esc(t.team) + '</b><div class="ssr-acts">' +
 						'<button type="button" class="button-link" data-view="' + t.team_id + '">Driver view</button>' +
 						'<button type="button" class="button-link" data-print="' + t.team_id + '">Print sheet</button></div></td>' +
 						'<td>' + t.kids + '</td><td>' + num(t.target) + '</td>' +
 						'<td><input type="text" class="ssr-maps" value="' + nums.join(', ') + '" aria-label="Map numbers for ' + esc(t.team) + '">' +
-						(saved ? '' : '<div class="ssr-muted">suggested</div>') + '</td></tr>';
+						(saved ? '' : '<div class="ssr-muted">suggested</div>') +
+						(mine.length ? '<div class="ssr-states">' + mine.map(function (r) {
+							var lbl = r.status === 'active' ? 'working' : r.status === 'queued' ? 'up next' : (r.reason === 'doesnt_work' ? 'didn\'t work' : 'done');
+							return '<span class="ssr-st ' + r.status + '" title="' + esc(r.note || '') + '">' + r.number + ' ' + lbl + (r.source === 'driver' ? ' · driver took it' : '') + '</span>';
+						}).join('') + '</div>' : '') + '</td></tr>';
 				}).join('') + '</tbody></table>' +
 				'<div class="ssr-row"><button type="button" class="button button-primary" id="ssr-ho-save">Save handout</button>' +
-				'<span class="ssr-muted">A map can go to more than one team. Separate numbers with commas.</span></div>';
+				'<span class="ssr-muted">The first number is the map they start on; the rest are lined up and open when the driver finishes or hands one back. Saving again resets the day\'s progress on what\'s open.</span></div>';
 			$('#ssr-ho-save').onclick = function () {
 				var teams = $$('tr[data-team]', box).map(function (tr) {
 					var ids = $('.ssr-maps', tr).value.split(/[\s,]+/).filter(Boolean).map(function (n) {
@@ -444,6 +454,19 @@
 		d.onclick = function (e) { if (e.target === d) { close(); } };
 		$('#ssr-open', d).onclick = function () { window.open(url, '_blank'); };
 		$('#ssr-copy', d).onclick = function () { navigator.clipboard.writeText(url).then(function () { toast('Link copied.'); }); };
+	}
+
+	var gLive = L.layerGroup().addTo(map);
+	function loadLive() {
+		api('plans/' + S.plan + '/drivers?campaign_id=' + S.day).then(function (r) {
+			gLive.clearLayers();
+			r.drivers.forEach(function (d) {
+				L.marker([d.lat, d.lng], { icon: L.divIcon({ className: 'ssr-car' + (d.mins > 15 ? ' old' : ''),
+					html: '<span>' + esc(d.team) + '<small>' + (d.mins < 1 ? 'now' : d.mins + ' min ago') + '</small></span>', iconSize: null }) })
+					.bindTooltip(esc(d.team) + ' — ' + (d.mins < 1 ? 'just now' : d.mins + ' min ago') + ' (' + esc(d.src) + ')').addTo(gLive);
+			});
+			if (!r.drivers.length) { toast('No driver locations yet today.'); }
+		}).catch(fail);
 	}
 
 	var teamColors = ['#1d4ed8', '#b91c1c', '#047857', '#7c3aed', '#c2410c', '#0e7490', '#a21caf', '#4d7c0f', '#be123c', '#1e3a8a', '#854d0e', '#0f766e', '#6d28d9', '#9f1239', '#155e75', '#3f6212', '#7e22ce', '#9a3412', '#065f46'];

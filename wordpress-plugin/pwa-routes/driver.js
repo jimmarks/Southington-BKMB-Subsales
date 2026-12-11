@@ -151,6 +151,7 @@
 			(d.preview ? '<div class="banner">Admin preview — this is what the driver sees. Marks you make here are real.</div>' : '') +
 			(d.days.length > 1 ? '<nav class="days">' + d.days.map(function (x, i) { return '<button type="button" data-day="' + i + '" class="' + (i === S.day ? 'on' : '') + '">' + esc(x.team) + '</button>'; }).join('') + '</nav>' : '') +
 			'<div id="map" class="map" role="img" aria-label="Map of your area"></div>' +
+			mapBar(day) +
 			'<div class="sum"><b>' + todo.length + '</b> streets to go · about <b>' + houses + '</b> houses</div>' +
 			'<p class="hint">Stay inside the heavy black line. When the kids finish a street, tap <b>Done</b>.</p>' +
 			'<ul class="streets" id="list">' + todo.map(row).join('') + '</ul>' +
@@ -158,6 +159,7 @@
 				return '<li><div class="nm">' + esc(p.name) + '</div><div class="meta">No-sale</div></li>'; }).join('') + '</ul>' : '') +
 			(done.length ? '<details class="donelist"><summary>Already done (' + done.length + ')</summary><ul class="streets muted">' + done.map(row).join('') + '</ul></details>' : '') +
 			'<p class="hint">Grey dotted roads are main roads — kids don\'t walk those.</p>' +
+			'<p class="hint">While this page is open, your location is shared with the sale admins so they can see where teams are. It is deleted at the end of the day.</p>' +
 			'<div id="sheet" class="modal" hidden></div>';
 		drawMap($('#map'), day, false);
 		$('#so').onclick = function () { if (d.preview) { sessionStorage.removeItem('ssd_token'); window.close(); } else { signOut(); } };
@@ -170,6 +172,82 @@
 			};
 		});
 		$$('[data-flag]').forEach(function (b) { b.onclick = function () { flag(+b.closest('li').dataset.id); }; });
+		$$('[data-release]').forEach(function (b) { b.onclick = function () { release(+b.dataset.release, b.dataset.why); }; });
+		var need = $('#needmap'); if (need) { need.onclick = function () { offerMaps(null); }; }
+		share();
+	}
+
+	// The maps open now, what's lined up next, and the two ways out of a map.
+	function mapBar(day) {
+		var h = '<section class="maps">';
+		day.maps.forEach(function (m) {
+			h += '<div class="mapcard"><div class="mapno-big">Map ' + m.number + '</div>' +
+				'<div class="mapbtns"><button type="button" data-release="' + m.id + '" data-why="done">We\'re done with this map</button>' +
+				'<button type="button" class="soft" data-release="' + m.id + '" data-why="doesnt_work">This map doesn\'t work</button></div></div>';
+		});
+		if (!day.maps.length) {
+			h += '<div class="mapcard"><div class="mapno-big">No map open</div><div class="mapbtns"><button type="button" id="needmap">Find us a map nearby</button></div></div>';
+		}
+		if (day.next && day.next.length) {
+			h += '<p class="upnext">Up next: ' + day.next.map(function (n) { return 'Map ' + n.number; }).join(', ') + ' — opens when you finish or hand back this one.</p>';
+		}
+		return h + '</section>';
+	}
+
+	function release(mapId, why) {
+		var day = S.data.days[S.day];
+		var m = day.maps.filter(function (x) { return x.id === mapId; })[0];
+		var html = why === 'done'
+			? '<h2>Done with Map ' + m.number + '?</h2><p>Any streets you didn\'t mark Done stay open for another team.</p>'
+			: '<h2>Map ' + m.number + ' doesn\'t work?</h2><label>What\'s wrong?<select id="rw"><option>Too spread out</option><option>Roads aren\'t safe to walk</option><option>Too far from where we are</option><option>Already sold here</option><option>Something else</option></select></label>' +
+			  '<label>Anything else? (optional)<textarea id="rn" rows="2" maxlength="200"></textarea></label>';
+		modal(html, function (md) {
+			var note = why === 'done' ? '' : ($('#rw').value + ($('#rn').value ? ': ' + $('#rn').value : ''));
+			api('release', { campaign_id: day.campaign_id, map_id: mapId, reason: why, note: note }).then(function (r) {
+				md.hidden = true;
+				if (r.opened) { start(); return; }
+				if (r.still_open) { start(); return; }
+				offerMaps(r.choices);
+			}).catch(function (e) { alert(e.message); });
+		});
+	}
+
+	// Nothing lined up: show the nearest maps nobody has today.
+	function offerMaps(choices) {
+		var day = S.data.days[S.day];
+		var get = choices ? Promise.resolve({ choices: choices }) : api('take', { campaign_id: day.campaign_id });
+		get.then(function (r) {
+			var m = $('#sheet');
+			m.hidden = false;
+			m.innerHTML = '<div class="card" role="dialog" aria-modal="true"><h2>Pick your next map</h2>' +
+				(r.choices.length ? '<p>The nearest maps no other team has today.</p><ul class="choices">' + r.choices.map(function (c) {
+					return '<li><div><b>Map ' + c.number + '</b><span>' + (c.km !== null ? c.km + ' km away · ' : '') + 'about ' + c.left + ' houses left</span></div>' +
+						'<button type="button" data-take="' + c.map_id + '">Take it</button></li>';
+				}).join('') + '</ul>' : '<p>No open maps left nearby. Call or text the sale admin.</p>') +
+				'<div class="mbtns"><button type="button" class="link" id="mx">Not now</button></div></div>';
+			$('#mx').onclick = function () { m.hidden = true; start(); };
+			$$('[data-take]', m).forEach(function (b) {
+				b.onclick = function () {
+					b.disabled = true;
+					api('take', { campaign_id: day.campaign_id, map_id: +b.dataset.take }).then(function () { m.hidden = true; start(); })
+						.catch(function (e) { alert(e.message); offerMaps(null); });
+				};
+			});
+		}).catch(function (e) { alert(e.message); });
+	}
+
+	// Share where the driver is with the sale admins while this page is open.
+	var lastSent = { t: 0, lat: 0, lng: 0 };
+	function share() {
+		if (S.watching || !navigator.geolocation) { return; }
+		S.watching = true;
+		navigator.geolocation.watchPosition(function (p) {
+			var now = Date.now(), c = p.coords;
+			var moved = Math.abs(c.latitude - lastSent.lat) * 111000 + Math.abs(c.longitude - lastSent.lng) * 83000;
+			if (now - lastSent.t < 60000 && moved < 75) { return; }
+			lastSent = { t: now, lat: c.latitude, lng: c.longitude };
+			api('ping', { lat: c.latitude, lng: c.longitude, accuracy: Math.round(c.accuracy) }).catch(function () {});
+		}, function () {}, { enableHighAccuracy: true, maximumAge: 30000, timeout: 20000 });
 	}
 
 	function row(p) {

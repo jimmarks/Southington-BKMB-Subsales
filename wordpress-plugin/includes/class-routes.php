@@ -25,7 +25,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Subsales_Routes {
 
 	const FLAG            = 'subsales_routes_prototype';
-	const DB_VERSION      = '0.1.2';
+	const DB_VERSION      = '0.1.3';
 	const TARGET_OPTION   = 'subsales_routes_target';
 	const PER_KID_OPTION  = 'subsales_routes_per_kid';
 	const DEFAULT_TARGET  = 450; // median houses per team-day, 2026 season order GPS
@@ -54,6 +54,17 @@ class Subsales_Routes {
 		add_action( 'rest_api_init', array( __CLASS__, 'register_routes' ) );
 		add_action( 'admin_menu', array( __CLASS__, 'admin_menu' ), 30 );
 		add_action( 'wp', array( __CLASS__, 'catch_driver_page' ), 1 );
+		add_action( 'subsales_routes_purge_pings', array( __CLASS__, 'purge_pings' ) );
+		if ( ! wp_next_scheduled( 'subsales_routes_purge_pings' ) ) {
+			wp_schedule_event( time() + HOUR_IN_SECONDS, 'hourly', 'subsales_routes_purge_pings' );
+		}
+	}
+
+	/** Driver locations are for the sale day only. Anything before today goes. */
+	public static function purge_pings() {
+		global $wpdb;
+		$start = ( new DateTime( current_time( 'Y-m-d' ) . ' 00:00:00', wp_timezone() ) )->setTimezone( new DateTimeZone( 'UTC' ) )->format( 'Y-m-d H:i:s' );
+		$wpdb->query( $wpdb->prepare( 'DELETE FROM ' . self::t( 'pings' ) . ' WHERE created_at < %s', $start ) );
 	}
 
 	private static function t( $name ) {
@@ -173,10 +184,30 @@ class Subsales_Routes {
 			campaign_id bigint(20) unsigned NOT NULL,
 			team_id bigint(20) unsigned NOT NULL,
 			map_id bigint(20) unsigned NOT NULL,
+			seq smallint(6) NOT NULL DEFAULT 1,
+			status varchar(10) NOT NULL DEFAULT 'active',
+			source varchar(10) NOT NULL DEFAULT 'admin',
+			reason varchar(20) NOT NULL DEFAULT '',
+			note varchar(255) NOT NULL DEFAULT '',
+			changed_at datetime DEFAULT NULL,
 			created_at datetime DEFAULT CURRENT_TIMESTAMP,
 			PRIMARY KEY  (id),
 			UNIQUE KEY one_map_per_team_day (campaign_id, team_id, map_id),
 			KEY plan_id (plan_id)
+		) $c;" );
+
+		// Where drivers are. Kept for the sale day only - see purge_pings().
+		dbDelta( "CREATE TABLE " . self::t( 'pings' ) . " (
+			id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+			campaign_id bigint(20) unsigned NOT NULL,
+			team_id bigint(20) unsigned NOT NULL,
+			member_id bigint(20) unsigned NOT NULL DEFAULT 0,
+			lat decimal(10,7) NOT NULL,
+			lng decimal(10,7) NOT NULL,
+			accuracy smallint(6) DEFAULT NULL,
+			created_at datetime NOT NULL,
+			PRIMARY KEY  (id),
+			KEY day_team (campaign_id, team_id, created_at)
 		) $c;" );
 
 		update_option( 'subsales_routes_db', self::DB_VERSION, false );
@@ -1177,20 +1208,65 @@ class Subsales_Routes {
 		$t = self::t( 'handout' );
 		$wpdb->query( $wpdb->prepare( "DELETE FROM {$t} WHERE plan_id = %d AND campaign_id = %d", $plan_id, $campaign_id ) );
 		foreach ( (array) $rows as $r ) {
+			$seq = 0;
 			foreach ( (array) ( $r['maps'] ?? array() ) as $mid ) {
-				$wpdb->insert( $t, array( 'plan_id' => $plan_id, 'campaign_id' => $campaign_id, 'team_id' => intval( $r['team_id'] ), 'map_id' => intval( $mid ) ) );
+				$seq++;
+				$wpdb->insert( $t, array( 'plan_id' => $plan_id, 'campaign_id' => $campaign_id, 'team_id' => intval( $r['team_id'] ),
+					'map_id' => intval( $mid ), 'seq' => $seq, 'status' => $seq === 1 ? 'active' : 'queued' ) );
 			}
 		}
 		return true;
 	}
 
-	public static function handout_for( $plan_id, $campaign_id ) {
+	/** team_id => [map ids] in order. $status null = every map not handed back. */
+	public static function handout_for( $plan_id, $campaign_id, $status = null ) {
 		global $wpdb;
 		$out = array();
-		foreach ( $wpdb->get_results( $wpdb->prepare( 'SELECT team_id, map_id FROM ' . self::t( 'handout' ) . ' WHERE plan_id = %d AND campaign_id = %d', $plan_id, $campaign_id ), ARRAY_A ) as $r ) {
+		foreach ( self::handout_rows( $plan_id, $campaign_id ) as $r ) {
+			if ( $r['status'] === 'released' || ( $status && $r['status'] !== $status ) ) { continue; }
 			$out[ intval( $r['team_id'] ) ][] = intval( $r['map_id'] );
 		}
 		return $out;
+	}
+
+	public static function handout_rows( $plan_id, $campaign_id ) {
+		global $wpdb;
+		return $wpdb->get_results( $wpdb->prepare(
+			'SELECT h.*, m.number FROM ' . self::t( 'handout' ) . ' h JOIN ' . self::t( 'maps' ) . ' m ON m.id = h.map_id
+			  WHERE h.plan_id = %d AND h.campaign_id = %d ORDER BY h.team_id, h.seq, h.id',
+			$plan_id, $campaign_id
+		), ARRAY_A );
+	}
+
+	/**
+	 * Maps nobody has today, with something left on them, nearest first to
+	 * the team's current area.
+	 */
+	public static function open_maps_near( $plan_id, $campaign_id, $near_map_ids, $limit = 3, $team_id = 0 ) {
+		global $wpdb;
+		$data  = self::plan_data( $plan_id );
+		$taken = array();
+		foreach ( self::handout_rows( $plan_id, $campaign_id ) as $r ) {
+			// Held by someone, or already handed back by this team today.
+			if ( $r['status'] !== 'released' || intval( $r['team_id'] ) === intval( $team_id ) ) { $taken[ intval( $r['map_id'] ) ] = true; }
+		}
+		$from = array();
+		foreach ( $data['maps'] as $m ) {
+			if ( in_array( $m['id'], $near_map_ids, true ) ) { $from[] = array( $m['lng'], $m['lat'] ); }
+		}
+		$out = array();
+		foreach ( $data['maps'] as $m ) {
+			if ( isset( $taken[ $m['id'] ] ) || $m['left'] < 40 ) { continue; }
+			$d = INF;
+			foreach ( $from as $f ) {
+				$dx = ( $m['lng'] - $f[0] ) * 83000;
+				$dy = ( $m['lat'] - $f[1] ) * 111000;
+				$d  = min( $d, sqrt( $dx * $dx + $dy * $dy ) );
+			}
+			$out[] = array( 'map_id' => $m['id'], 'number' => $m['number'], 'left' => $m['left'], 'km' => is_finite( $d ) ? round( $d / 1000, 1 ) : null );
+		}
+		usort( $out, function( $a, $b ) { return ( $a['km'] ?? 99 ) <=> ( $b['km'] ?? 99 ); } );
+		return array_slice( $out, 0, $limit );
 	}
 
 	// ------------------------------------------------------------------
@@ -1334,13 +1410,19 @@ class Subsales_Routes {
 		foreach ( $rows as $r ) {
 			$cid  = intval( $r['campaign_id'] );
 			$tid  = intval( $r['team_id'] );
-			$maps = self::handout_for( $plan['id'], $cid )[ $tid ] ?? array();
+			$maps = self::handout_for( $plan['id'], $cid, 'active' )[ $tid ] ?? array();
+			$next = array();
+			foreach ( self::handout_rows( $plan['id'], $cid ) as $hr ) {
+				if ( intval( $hr['team_id'] ) === $tid && $hr['status'] === 'queued' ) {
+					$next[] = array( 'map_id' => intval( $hr['map_id'] ), 'number' => intval( $hr['number'] ) );
+				}
+			}
 			$date = $wpdb->get_var( $wpdb->prepare( "SELECT campaign_date FROM {$wpdb->prefix}ss_campaigns WHERE id = %d", $cid ) );
 			$data = $maps ? self::plan_data( $plan['id'], $maps ) : array( 'maps' => array(), 'pieces' => array() );
 			foreach ( $data['pieces'] as &$p ) { unset( $p['by'] ); } // who marked it is admin business
 			unset( $p );
 			$days[] = array( 'campaign_id' => $cid, 'team_id' => $tid, 'team' => isset( $teams[ $tid ] ) ? $teams[ $tid ]->name : '',
-				'date' => $date, 'maps' => $data['maps'], 'pieces' => $data['pieces'] );
+				'date' => $date, 'maps' => $data['maps'], 'pieces' => $data['pieces'], 'next' => $next );
 		}
 		return array( 'plan_id' => intval( $plan['id'] ), 'days' => $days, 'reasons' => self::REASONS,
 			'preview' => $who['preview'] !== '', 'driver' => $who['preview'] !== '' ? 'Admin preview' : self::driver_name( $who ),
@@ -1403,6 +1485,18 @@ class Subsales_Routes {
 		register_rest_route( $ns, '/routes/driver/mark', array(
 			'methods' => 'POST', 'callback' => array( __CLASS__, 'rest_driver_mark' ), 'permission_callback' => $drv,
 		) );
+		register_rest_route( $ns, '/routes/driver/release', array(
+			'methods' => 'POST', 'callback' => array( __CLASS__, 'rest_driver_release' ), 'permission_callback' => $drv,
+		) );
+		register_rest_route( $ns, '/routes/driver/take', array(
+			'methods' => 'POST', 'callback' => array( __CLASS__, 'rest_driver_take' ), 'permission_callback' => $drv,
+		) );
+		register_rest_route( $ns, '/routes/driver/ping', array(
+			'methods' => 'POST', 'callback' => array( __CLASS__, 'rest_driver_ping' ), 'permission_callback' => $drv,
+		) );
+		register_rest_route( $ns, '/routes/plans/(?P<id>\d+)/drivers', array(
+			'methods' => 'GET', 'callback' => array( __CLASS__, 'rest_where_drivers' ), 'permission_callback' => $admin,
+		) );
 		register_rest_route( $ns, '/routes/driver/flag', array(
 			'methods' => 'POST', 'callback' => array( __CLASS__, 'rest_driver_flag' ), 'permission_callback' => $drv,
 		) );
@@ -1464,6 +1558,10 @@ class Subsales_Routes {
 			return $s;
 		}
 		$s['saved'] = self::handout_for( $id, $cid );
+		$s['rows']  = array_map( function( $hr ) {
+			return array( 'team_id' => intval( $hr['team_id'] ), 'number' => intval( $hr['number'] ), 'status' => $hr['status'],
+				'source' => $hr['source'], 'reason' => $hr['reason'], 'note' => $hr['note'] );
+		}, self::handout_rows( $id, $cid ) );
 		return rest_ensure_response( $s );
 	}
 
@@ -1609,6 +1707,151 @@ class Subsales_Routes {
 		$res = self::mark( $ctx['plan_id'], intval( $r->get_param( 'piece_id' ) ), (string) $r->get_param( 'status' ), (string) $r->get_param( 'note' ),
 			self::driver_name( $who ), 'driver', $ctx['campaign_id'], $ctx['team_id'] );
 		return is_wp_error( $res ) ? $res : rest_ensure_response( array( 'success' => true ) );
+	}
+
+	/** The team-day this token's driver is working (the first, if several). */
+	private static function driver_day( $who, $campaign_id = 0 ) {
+		$today = self::driver_today( $who );
+		foreach ( $today['days'] as $d ) {
+			if ( ! $campaign_id || intval( $d['campaign_id'] ) === intval( $campaign_id ) ) {
+				return array( $today['plan_id'], $d );
+			}
+		}
+		return array( 0, null );
+	}
+
+	/**
+	 * "We're done with this map" or "This map doesn't work". The map is
+	 * handed back; the next one lined up opens. With none lined up, the
+	 * driver is offered the nearest open maps to take.
+	 */
+	public static function rest_driver_release( $r ) {
+		global $wpdb;
+		$who = self::who( $r );
+		if ( is_wp_error( $who ) ) {
+			return $who;
+		}
+		list( $plan_id, $day ) = self::driver_day( $who, intval( $r->get_param( 'campaign_id' ) ) );
+		$map_id = intval( $r->get_param( 'map_id' ) );
+		if ( ! $day || ! in_array( $map_id, array_column( $day['maps'], 'id' ), true ) ) {
+			return new WP_Error( 'not_yours', 'That map is not open for your team today.', array( 'status' => 403 ) );
+		}
+		$reason = in_array( $r->get_param( 'reason' ), array( 'done', 'doesnt_work' ), true ) ? $r->get_param( 'reason' ) : 'done';
+		$t = self::t( 'handout' );
+		$wpdb->update( $t, array( 'status' => 'released', 'reason' => $reason, 'note' => mb_substr( sanitize_text_field( (string) $r->get_param( 'note' ) ), 0, 255 ),
+			'changed_at' => current_time( 'mysql', true ) ),
+			array( 'plan_id' => $plan_id, 'campaign_id' => $day['campaign_id'], 'team_id' => $day['team_id'], 'map_id' => $map_id ) );
+		$next = $wpdb->get_row( $wpdb->prepare( "SELECT id FROM {$t} WHERE plan_id = %d AND campaign_id = %d AND team_id = %d AND status = 'queued' ORDER BY seq, id LIMIT 1",
+			$plan_id, $day['campaign_id'], $day['team_id'] ), ARRAY_A );
+		if ( $next ) {
+			$wpdb->update( $t, array( 'status' => 'active', 'changed_at' => current_time( 'mysql', true ) ), array( 'id' => $next['id'] ) );
+			return rest_ensure_response( array( 'opened' => true ) );
+		}
+		$still = array_values( array_diff( array_column( $day['maps'], 'id' ), array( $map_id ) ) );
+		return rest_ensure_response( array( 'opened' => false, 'still_open' => count( $still ),
+			'choices' => self::open_maps_near( $plan_id, $day['campaign_id'], $still ?: array( $map_id ), 3, $day['team_id'] ) ) );
+	}
+
+	/** The nearest open maps, for a driver with nothing lined up. */
+	public static function rest_driver_take( $r ) {
+		global $wpdb;
+		$who = self::who( $r );
+		if ( is_wp_error( $who ) ) {
+			return $who;
+		}
+		list( $plan_id, $day ) = self::driver_day( $who, intval( $r->get_param( 'campaign_id' ) ) );
+		if ( ! $day ) {
+			return new WP_Error( 'no_day', 'You are not driving today.', array( 'status' => 403 ) );
+		}
+		$map_id = intval( $r->get_param( 'map_id' ) );
+		if ( ! $map_id ) {
+			// Just asking what's near.
+			$near = array_column( $day['maps'], 'id' );
+			if ( ! $near ) {
+				foreach ( self::handout_rows( $plan_id, $day['campaign_id'] ) as $hr ) {
+					if ( intval( $hr['team_id'] ) === intval( $day['team_id'] ) ) { $near[] = intval( $hr['map_id'] ); }
+				}
+			}
+			return rest_ensure_response( array( 'choices' => self::open_maps_near( $plan_id, $day['campaign_id'], $near, 3, $day['team_id'] ) ) );
+		}
+		$t = self::t( 'handout' );
+		$held = $wpdb->get_var( $wpdb->prepare( "SELECT team_id FROM {$t} WHERE plan_id = %d AND campaign_id = %d AND map_id = %d AND status <> 'released' LIMIT 1",
+			$plan_id, $day['campaign_id'], $map_id ) );
+		if ( $held ) {
+			return new WP_Error( 'taken', 'Another team just took that map. Pick another.', array( 'status' => 409 ) );
+		}
+		$seq = 1 + (int) $wpdb->get_var( $wpdb->prepare( "SELECT MAX(seq) FROM {$t} WHERE plan_id = %d AND campaign_id = %d AND team_id = %d",
+			$plan_id, $day['campaign_id'], $day['team_id'] ) );
+		$wpdb->replace( $t, array( 'plan_id' => $plan_id, 'campaign_id' => $day['campaign_id'], 'team_id' => $day['team_id'], 'map_id' => $map_id,
+			'seq' => $seq, 'status' => 'active', 'source' => 'driver', 'changed_at' => current_time( 'mysql', true ) ) );
+		// Two teams tapping the same map at once: the first one keeps it.
+		$first = $wpdb->get_var( $wpdb->prepare( "SELECT team_id FROM {$t} WHERE plan_id = %d AND campaign_id = %d AND map_id = %d AND status <> 'released' ORDER BY id LIMIT 1",
+			$plan_id, $day['campaign_id'], $map_id ) );
+		if ( intval( $first ) !== intval( $day['team_id'] ) ) {
+			$wpdb->delete( $t, array( 'plan_id' => $plan_id, 'campaign_id' => $day['campaign_id'], 'team_id' => $day['team_id'], 'map_id' => $map_id ) );
+			return new WP_Error( 'taken', 'Another team just took that map. Pick another.', array( 'status' => 409 ) );
+		}
+		return rest_ensure_response( array( 'success' => true ) );
+	}
+
+	/** Where the driver is, while the map is open on their phone. */
+	public static function rest_driver_ping( $r ) {
+		global $wpdb;
+		$who = self::who( $r );
+		if ( is_wp_error( $who ) ) {
+			return $who;
+		}
+		list( , $day ) = self::driver_day( $who );
+		$lat = (float) $r->get_param( 'lat' );
+		$lng = (float) $r->get_param( 'lng' );
+		if ( ! $day || ! $lat || ! $lng || abs( $lat ) > 90 || abs( $lng ) > 180 ) {
+			return rest_ensure_response( array( 'stored' => false ) );
+		}
+		$wpdb->insert( self::t( 'pings' ), array(
+			'campaign_id' => $day['campaign_id'], 'team_id' => $day['team_id'], 'member_id' => intval( $who['member_id'] ),
+			'lat' => round( $lat, 6 ), 'lng' => round( $lng, 6 ), 'accuracy' => min( 9999, (int) $r->get_param( 'accuracy' ) ),
+			'created_at' => current_time( 'mysql', true ),
+		) );
+		return rest_ensure_response( array( 'stored' => true ) );
+	}
+
+	/**
+	 * Admin: each team's latest known position today. From the driver map,
+	 * and from the sales app's own heartbeat when a driver has that open.
+	 */
+	public static function rest_where_drivers( $r ) {
+		global $wpdb;
+		$cid  = intval( $r->get_param( 'campaign_id' ) );
+		$since = ( new DateTime( current_time( 'Y-m-d' ) . ' 00:00:00', wp_timezone() ) )->setTimezone( new DateTimeZone( 'UTC' ) )->format( 'Y-m-d H:i:s' );
+		$teams = self::team_names();
+		$best  = array();
+		foreach ( $wpdb->get_results( $wpdb->prepare(
+			'SELECT p.team_id, p.lat, p.lng, p.accuracy, p.created_at FROM ' . self::t( 'pings' ) . ' p
+			  JOIN ( SELECT team_id, MAX(id) mid FROM ' . self::t( 'pings' ) . ' WHERE campaign_id = %d AND created_at >= %s GROUP BY team_id ) x ON x.mid = p.id',
+			$cid, $since ), ARRAY_A ) as $p ) {
+			$best[ intval( $p['team_id'] ) ] = array( 'lat' => (float) $p['lat'], 'lng' => (float) $p['lng'], 'acc' => intval( $p['accuracy'] ), 'at' => $p['created_at'], 'src' => 'map' );
+		}
+		// Sales app: heartbeats from sessions signed in as a driver of that team today.
+		foreach ( $wpdb->get_results( $wpdb->prepare(
+			"SELECT s.team_id, hb.gps_latitude lat, hb.gps_longitude lng, hb.gps_accuracy acc, hb.heartbeat_at at
+			   FROM {$wpdb->prefix}ss_signups s
+			   JOIN {$wpdb->prefix}ss_pwa_sessions ps ON ps.user_id = s.user_id AND ps.team_id = s.team_id
+			   JOIN {$wpdb->prefix}ss_pwa_heartbeats hb ON hb.session_id = ps.session_id
+			  WHERE s.campaign_id = %d AND s.is_driver = 1 AND s.status = 'active'
+			    AND hb.heartbeat_at >= %s AND hb.gps_latitude IS NOT NULL
+			  ORDER BY hb.heartbeat_at",
+			$cid, $since ), ARRAY_A ) as $p ) {
+			$tid = intval( $p['team_id'] );
+			if ( ! isset( $best[ $tid ] ) || strcmp( $p['at'], $best[ $tid ]['at'] ) > 0 ) {
+				$best[ $tid ] = array( 'lat' => (float) $p['lat'], 'lng' => (float) $p['lng'], 'acc' => intval( $p['acc'] ), 'at' => $p['at'], 'src' => 'sales app' );
+			}
+		}
+		$out = array();
+		foreach ( $best as $tid => $b ) {
+			$out[] = $b + array( 'team_id' => $tid, 'team' => isset( $teams[ $tid ] ) ? $teams[ $tid ]->name : '',
+				'mins' => max( 0, (int) round( ( time() - strtotime( $b['at'] . ' UTC' ) ) / 60 ) ) );
+		}
+		return rest_ensure_response( array( 'drivers' => $out ) );
 	}
 
 	/** A driver's report: construction, no soliciting, unsafe. An admin decides. */

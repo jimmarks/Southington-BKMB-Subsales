@@ -109,3 +109,16 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 	.leaflet-control-container { display: none; }
 	.cl tr { break-inside: avoid; }
 }
+
+/* maps open now, up next, take a map */
+.maps { padding: 10px 14px 0; display: grid; gap: 8px; }
+.mapcard { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: grid; gap: 8px; }
+.mapno-big { font-weight: 800; font-size: 18px; }
+.mapbtns { display: flex; gap: 6px; flex-wrap: wrap; }
+.mapbtns button { flex: 1 1 140px; min-height: 44px; border-radius: 8px; border: 1px solid var(--navy); background: var(--navy); color: #fff; font-weight: 700; }
+.mapbtns button.soft { background: #fff; color: var(--navy); }
+.upnext { margin: 0; color: var(--mute); font-size: 14px; }
+.choices { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.choices li { display: flex; justify-content: space-between; align-items: center; gap: 10px; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.choices li span { display: block; color: var(--mute); font-size: 14px; }
+.choices button { min-height: 44px; padding: 0 16px; border: 0; border-radius: 8px; background: var(--navy); color: #fff; font-weight: 700; }
