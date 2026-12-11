@@ -162,7 +162,10 @@ class Subsales_Signups {
         
         return rest_ensure_response( array(
             'mode' => $mode,
-            'admin_email' => $admin_email
+            'admin_email' => $admin_email,
+            'signups_open'   => Subsales_Season_Setup::signups_open(),
+            'close_label'    => Subsales_Season_Setup::signup_close_label(),
+            'closed_message' => Subsales_Season_Setup::signups_closed_message(),
         ) );
     }
     
@@ -170,6 +173,14 @@ class Subsales_Signups {
      * POST /signup - Submit new signup
      */
     public static function rest_submit_signup( $request ) {
+        // Closed for new days: routes are planned weeks ahead from who has
+        // signed up. Checked here, not only on the page, so a sign-up form left
+        // open on a phone cannot slip a day in after the cutoff. Switching team
+        // and dropping a day go through /my-signups and stay open.
+        if ( ! Subsales_Season_Setup::signups_open() ) {
+            return new WP_Error( 'signups_closed', Subsales_Season_Setup::signups_closed_message(), array( 'status' => 403 ) );
+        }
+
         $body = $request->get_json_params();
 
         // Delegate to the canonical signup writer (shared with driver signup).

@@ -3,7 +3,7 @@
  * Plugin Name: Subsales Management
  * Plugin URI: https://github.com/jimmarks/Southington-BKMB-Subsales
  * Description: A comprehensive order management system for mobile app synchronization with WordPress backend. Includes multi-team management, Google Maps integration, and professional admin interface. ⚠️ WARNING: By default, deleting this plugin will permanently remove ALL data. Configure deletion settings in BKMB Subsales → Settings.
- * Version: 3.82.0
+ * Version: 3.83.0
  * Author: Jim Marks
  * Author URI: https://github.com/jimmarks
  * Requires at least: 5.0
@@ -34,7 +34,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 // ---- Plugin constants ----
-if ( ! defined( 'SUBSALES_VERSION' ) ) define( 'SUBSALES_VERSION', '3.82.0' );
+if ( ! defined( 'SUBSALES_VERSION' ) ) define( 'SUBSALES_VERSION', '3.83.0' );
 if ( ! defined( 'SUBSALES_PLUGIN_URL' ) ) define( 'SUBSALES_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 if ( ! defined( 'SUBSALES_PLUGIN_PATH' ) ) define( 'SUBSALES_PLUGIN_PATH', plugin_dir_path( __FILE__ ) );
 if ( ! defined( 'SUBSALES_PLUGIN_BASENAME' ) ) define( 'SUBSALES_PLUGIN_BASENAME', plugin_basename( __FILE__ ) );
@@ -4783,6 +4783,10 @@ function subsales_serve_signup_page() {
                     <div class="step" id="step3-indicator">3</div>
                 </div>
 
+                <!-- Sign-up deadline: a heads-up while open, the reason once closed. -->
+                <div id="signup-window-notice" class="hidden" role="status"
+                     style="border-radius:8px;padding:12px 14px;margin-bottom:16px;font-size:15px;line-height:1.45;"></div>
+
                 <!-- Legacy Mode Steps -->
                 <!-- Legacy Step 1: Select/Create Team -->
                 <div id="legacy-step1" class="step-content hidden">
@@ -4847,6 +4851,7 @@ function subsales_serve_signup_page() {
                     <hr style="margin: 20px 0; border: 1px solid #ddd;">
                     
                     <!-- Add another team/date -->
+                    <div id="user-add-section">
                     <h3>Sign Up for Another Date</h3>
                     <div class="form-group">
                         <label for="user-team-search">Your Team</label>
@@ -4855,6 +4860,7 @@ function subsales_serve_signup_page() {
                         <div class="help-text" id="user-team-hint">Start typing and pick your team from the list. If nobody has made your team yet, type the whole name and we'll create it - only one of you needs to.</div>
                     </div>
                     <button class="btn" id="user-step2-next">Next - Select Dates</button>
+                    </div>
                     <button class="btn btn-secondary" id="user-step2-back">Back</button>
                     <div id="user-step2-error" class="error hidden"></div>
                 </div>
@@ -4913,6 +4919,7 @@ function subsales_serve_signup_page() {
                     const data = await response.json();
                     signupMode = data.mode || 'legacy';
                     adminEmail = data.admin_email || '';
+                    applySignupWindow(data);
                     
                     // Update step indicators based on mode
                     if (signupMode === 'user') {
@@ -4932,8 +4939,39 @@ function subsales_serve_signup_page() {
                 }
             }
 
+            // Sign-ups close at a set time each season (Set Up Season). Before
+            // then the page says when; after, kids can still look themselves up
+            // to switch team or drop a day, but cannot add a new one. The
+            // server refuses new sign-ups too - this is only what they see.
+            function applySignupWindow(data) {
+                const notice = document.getElementById('signup-window-notice');
+                if (!notice) { return; }
+                if (data.signups_open === false) {
+                    notice.textContent = data.closed_message || 'Sign-ups for new days are closed.';
+                    notice.style.background = '#fdecea';
+                    notice.style.border = '1px solid #f5c2c0';
+                    notice.style.color = '#7a1f1f';
+                    notice.classList.remove('hidden');
+                    const add = document.getElementById('user-add-section');
+                    if (add) { add.classList.add('hidden'); }
+                    if (data.mode !== 'user') {
+                        // The team-first flow has no "my sign-ups" view, so there
+                        // is nothing left to do on it once closed.
+                        document.querySelectorAll('.step-content, .step-indicator').forEach(el => el.classList.add('hidden'));
+                        window.subsalesSignupsClosed = true;
+                    }
+                } else if (data.close_label) {
+                    notice.textContent = 'Sign-ups close ' + data.close_label + '. After that you can still switch teams or drop a day, but not add a new one.';
+                    notice.style.background = '#fff8e1';
+                    notice.style.border = '1px solid #f0d78c';
+                    notice.style.color = '#5c4400';
+                    notice.classList.remove('hidden');
+                }
+            }
+
             // Step navigation - now much simpler!
             function showStep(step) {
+                if (window.subsalesSignupsClosed) { return; }
                 document.querySelectorAll('.step-content').forEach(el => el.classList.add('hidden'));
                 
                 let stepDiv;
@@ -7726,6 +7764,42 @@ function subsales_send_seller_sheet( $rows, $suffix ) {
 }
 
 /** Blank seller sheet, for sending out before anyone is in the system. */
+/**
+ * Save the kid sign-up window for the current season: a scheduled closing
+ * time, or a manual close / reopen that overrides it until cleared.
+ */
+add_action( 'admin_post_subsales_signup_window', 'subsales_handle_signup_window' );
+function subsales_handle_signup_window() {
+    if ( ! current_user_can( 'manage_options' ) ) {
+        wp_die( 'Insufficient permissions' );
+    }
+    check_admin_referer( 'subsales_signup_window' );
+
+    $w  = Subsales_Season_Setup::signup_window();
+    $op = isset( $_POST['op'] ) ? sanitize_key( wp_unslash( $_POST['op'] ) ) : '';
+
+    if ( 'schedule' === $op ) {
+        $raw = isset( $_POST['close_at'] ) ? sanitize_text_field( wp_unslash( $_POST['close_at'] ) ) : '';
+        if ( ! empty( $_POST['clear'] ) ) {
+            $w['close_at'] = '';
+        } elseif ( preg_match( '/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/', $raw, $m ) ) {
+            $w['close_at'] = $m[1] . ' ' . $m[2];
+        }
+        // A new closing time is a new plan: let it govern again.
+        $w['manual'] = '';
+    } elseif ( 'close' === $op ) {
+        $w['manual'] = 'closed';
+    } elseif ( 'open' === $op ) {
+        $w['manual'] = 'open';
+    } elseif ( 'auto' === $op ) {
+        $w['manual'] = '';
+    }
+
+    Subsales_Season_Setup::save_signup_window( $w['close_at'], $w['manual'] );
+    wp_safe_redirect( admin_url( 'admin.php?page=subsales-settings#tab-season_setup' ) );
+    exit;
+}
+
 add_action( 'admin_post_subsales_roster_template', 'subsales_download_roster_template' );
 function subsales_download_roster_template() {
     if ( ! current_user_can( 'manage_options' ) ) {
@@ -9749,6 +9823,11 @@ function subsales_rest_search_teams( $request ) {
  * @since 3.37.0
  */
 function subsales_rest_create_team( $request ) {
+    // A new team is a new group to route; once sign-ups close, kids can only
+    // move between teams that already exist.
+    if ( ! Subsales_Season_Setup::signups_open() ) {
+        return new WP_Error( 'signups_closed', Subsales_Season_Setup::signups_closed_message(), array( 'status' => 403 ) );
+    }
     global $wpdb;
 
     $team_name = trim( (string) $request->get_param( 'team_name' ) );

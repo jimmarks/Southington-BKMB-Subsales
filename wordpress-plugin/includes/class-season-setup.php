@@ -369,6 +369,75 @@ class Subsales_Season_Setup {
         return $counts;
     }
 
+    /* ------------------------------------------------------ sign-up window */
+
+    const SIGNUP_WINDOW_OPTION = 'subsales_signup_window';
+
+    /**
+     * This season's sign-up window: a scheduled close time plus an optional
+     * manual override. Kept per season, so a new season starts open with no
+     * deadline rather than inheriting last year's.
+     *
+     * @return array { close_at: 'Y-m-d H:i' site time or '', manual: ''|'closed'|'open' }
+     */
+    public static function signup_window( $season_id = null ) {
+        $season_id = intval( null === $season_id ? Subsales_Database::current_season_id() : $season_id );
+        $all       = get_option( self::SIGNUP_WINDOW_OPTION, array() );
+        $w         = ( is_array( $all ) && isset( $all[ $season_id ] ) && is_array( $all[ $season_id ] ) ) ? $all[ $season_id ] : array();
+        return array(
+            'close_at' => isset( $w['close_at'] ) ? (string) $w['close_at'] : '',
+            'manual'   => isset( $w['manual'] ) && in_array( $w['manual'], array( 'closed', 'open' ), true ) ? $w['manual'] : '',
+        );
+    }
+
+    public static function save_signup_window( $close_at, $manual ) {
+        $season_id = intval( Subsales_Database::current_season_id() );
+        $all       = get_option( self::SIGNUP_WINDOW_OPTION, array() );
+        $all       = is_array( $all ) ? $all : array();
+        $all[ $season_id ] = array( 'close_at' => (string) $close_at, 'manual' => (string) $manual );
+        update_option( self::SIGNUP_WINDOW_OPTION, $all, false );
+        subsales_log( 'INFO', 'signup', 'Sign-up window changed', array( 'season_id' => $season_id ) + $all[ $season_id ] );
+    }
+
+    /** The close time as a real timestamp, or 0 when none is set. */
+    public static function signup_close_ts( $window = null ) {
+        $w = $window ? $window : self::signup_window();
+        if ( '' === $w['close_at'] ) {
+            return 0;
+        }
+        $dt = DateTime::createFromFormat( 'Y-m-d H:i', $w['close_at'], wp_timezone() );
+        return $dt ? $dt->getTimestamp() : 0;
+    }
+
+    /**
+     * Can a kid add a NEW sale day right now? A manual switch wins; otherwise
+     * the scheduled time decides. Changes to days already signed up for -
+     * switching team, dropping a day - are allowed either way: routes are
+     * planned from the days people have, and those changes do not add to them.
+     */
+    public static function signups_open() {
+        $w = self::signup_window();
+        if ( 'closed' === $w['manual'] ) {
+            return false;
+        }
+        if ( 'open' === $w['manual'] ) {
+            return true;
+        }
+        $ts = self::signup_close_ts( $w );
+        return ! $ts || time() < $ts;
+    }
+
+    /** "Friday, January 2 at 9:00 PM" for the close time, or ''. */
+    public static function signup_close_label() {
+        $ts = self::signup_close_ts();
+        return $ts ? wp_date( 'l, F j \a\t g:i A', $ts ) : '';
+    }
+
+    /** What the kids' page and the API say once sign-ups are closed. */
+    public static function signups_closed_message() {
+        return 'Sign-ups for new days are closed. You can still look up your days to switch teams or drop a day. To add a day, contact the sub sale admin.';
+    }
+
     /* -------------------------------------------------------------- actions */
 
     /**

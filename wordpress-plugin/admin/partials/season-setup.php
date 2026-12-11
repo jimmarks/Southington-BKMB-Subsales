@@ -106,6 +106,64 @@ $season_setup_nonce = wp_create_nonce( Subsales_Season_Setup::NONCE );
     </div>
 </div>
 
+<?php
+$ssw        = Subsales_Season_Setup::signup_window();
+$ssw_open   = Subsales_Season_Setup::signups_open();
+$ssw_label  = Subsales_Season_Setup::signup_close_label();
+$ssw_action = admin_url( 'admin-post.php' );
+$ssw_value  = '' !== $ssw['close_at'] ? str_replace( ' ', 'T', $ssw['close_at'] ) : '';
+?>
+<div class="subsales-status-card" style="max-width:70ch;margin-top:16px" id="subsales-signup-window">
+    <div class="subsales-card-header">
+        <span class="subsales-card-icon">&#9203;</span>
+        <div class="subsales-card-title"><h3>Kid sign-ups</h3></div>
+    </div>
+    <div style="padding:20px">
+        <p style="margin-top:0;font-size:15px">
+            <?php if ( 'closed' === $ssw['manual'] ) : ?>
+                <strong style="color:#b32d2e">Closed</strong> &mdash; closed by hand.
+            <?php elseif ( 'open' === $ssw['manual'] ) : ?>
+                <strong style="color:#0f5132">Open</strong> &mdash; reopened by hand<?php echo $ssw_label ? ', past the ' . esc_html( $ssw_label ) . ' deadline' : ''; ?>.
+            <?php elseif ( ! $ssw_open ) : ?>
+                <strong style="color:#b32d2e">Closed</strong> &mdash; closed <?php echo esc_html( $ssw_label ); ?>.
+            <?php elseif ( $ssw_label ) : ?>
+                <strong style="color:#0f5132">Open</strong> &mdash; closes <?php echo esc_html( $ssw_label ); ?>.
+            <?php else : ?>
+                <strong style="color:#0f5132">Open</strong> &mdash; no closing time set.
+            <?php endif; ?>
+        </p>
+        <p class="description" style="max-width:62ch">
+            After sign-ups close, kids can still look up their days to switch teams or drop a day, but cannot add a
+            new day or start a new team. You can still add a late kid from the Users page. The driver sign-up is not affected.
+        </p>
+        <form method="post" action="<?php echo esc_url( $ssw_action ); ?>" style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin:14px 0">
+            <?php wp_nonce_field( 'subsales_signup_window' ); ?>
+            <input type="hidden" name="action" value="subsales_signup_window" />
+            <input type="hidden" name="op" value="schedule" />
+            <label>
+                <span style="display:block;font-weight:600;margin-bottom:4px">Close sign-ups at (Eastern time)</span>
+                <input type="datetime-local" name="close_at" value="<?php echo esc_attr( $ssw_value ); ?>" />
+            </label>
+            <button type="submit" class="button button-primary">Save closing time</button>
+            <?php if ( $ssw_value ) : ?>
+                <button type="submit" name="clear" value="1" class="button-link">Remove closing time</button>
+            <?php endif; ?>
+        </form>
+        <form method="post" action="<?php echo esc_url( $ssw_action ); ?>" style="display:flex;gap:10px;flex-wrap:wrap">
+            <?php wp_nonce_field( 'subsales_signup_window' ); ?>
+            <input type="hidden" name="action" value="subsales_signup_window" />
+            <?php if ( $ssw_open ) : ?>
+                <button type="submit" name="op" value="close" class="button">Close sign-ups now</button>
+            <?php else : ?>
+                <button type="submit" name="op" value="open" class="button">Reopen sign-ups</button>
+            <?php endif; ?>
+            <?php if ( '' !== $ssw['manual'] ) : ?>
+                <button type="submit" name="op" value="auto" class="button-link">Go back to the closing time</button>
+            <?php endif; ?>
+        </form>
+    </div>
+</div>
+
 <div id="subsales-newseason-modal" class="subsales-newseason-modal" style="display:none" role="dialog" aria-modal="true" aria-label="Set Up Season">
     <div class="subsales-newseason-modal-content">
         <div class="subsales-newseason-modal-header">
