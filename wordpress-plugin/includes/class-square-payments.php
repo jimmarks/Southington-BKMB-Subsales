@@ -160,6 +160,21 @@ class Subsales_Square_Payments {
                 // to be the site root, so somebody who had just paid a child at
                 // their door got a homepage and no confirmation of anything.
                 'redirect_url' => Subsales_Thank_You::url(),
+                // Ask for the wallets by name rather than leaving it to the
+                // account default. Apple Pay appears only in Safari on an Apple
+                // device with a card in Wallet (Apple Cash pays through it);
+                // Google Pay in Chrome/Android; Cash App Pay needs it switched
+                // on in the Square account. Afterpay is left off for $10 subs.
+                'accepted_payment_methods' => array(
+                    'apple_pay'         => true,
+                    'google_pay'        => true,
+                    'cash_app_pay'      => true,
+                    'afterpay_clearpay' => false,
+                    // Square turns bank (ACH) payments on by default. They take
+                    // days to clear, so the seller's QR code would never go
+                    // green at the door.
+                    'bank_account'      => false,
+                ),
             ),
         );
 

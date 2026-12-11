@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Black-and-white printable sheet for any team-day (line styles, not colour) with a street checklist.
 - Off for drivers until the `subsales_routes_prototype` option is set; admins can preview any team-day's driver view and sheet. Road data lives in uploads/subsales-routes/roads.json (Geofabrik Connecticut extract, ODbL).
 
+## [3.84.3] - 2026-12-11
+
+### Changed
+- Card checkout asks Square for Apple Pay, Google Pay and Cash App Pay by name, with Afterpay and bank (ACH) payments off - ACH takes days to clear, so the seller's screen would never show paid.
+
 ## [3.84.2] - 2026-12-11
 
 ### Changed
