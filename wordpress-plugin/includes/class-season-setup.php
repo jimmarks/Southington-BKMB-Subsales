@@ -95,8 +95,10 @@ class Subsales_Season_Setup {
         // people already assigned to a team in this season - that is zero until
         // the kids start signing up, and reporting it as "people on the roster"
         // read as though the roster had been wiped.
+        $parents      = self::parent_ids();
         $roster_count = (int) $wpdb->get_var(
             "SELECT COUNT(*) FROM {$wpdb->prefix}ss_team_members WHERE status = 'active'"
+            . ( $parents ? ' AND id NOT IN (' . implode( ',', $parents ) . ')' : '' )
         );
 
         $addresses_table = $wpdb->prefix . 'ss_addresses';
@@ -242,6 +244,23 @@ class Subsales_Season_Setup {
      * @param array  $keep_ids Ids of existing students staying on.
      * @return array
      */
+    /**
+     * Ids of parents: people whose most recent sign-up was to drive. Kids and
+     * parents share ss_team_members, and the seller sheet and step 3 are about
+     * kids. "Most recent", not "only ever", because test accounts and grown-up
+     * former sellers have old seller rows. Someone with no sign-ups at all
+     * counts as a seller (a roster kid who has not picked a team yet).
+     */
+    public static function parent_ids() {
+        global $wpdb;
+        $t = $wpdb->prefix . 'ss_signups';
+        return array_map( 'intval', (array) $wpdb->get_col(
+            "SELECT s.user_id FROM {$t} s
+               JOIN ( SELECT user_id, MAX(id) mid FROM {$t} GROUP BY user_id ) x ON x.mid = s.id
+              WHERE s.is_driver = 1"
+        ) );
+    }
+
     public static function preview_students( $paste, $keep_ids ) {
         global $wpdb;
 
@@ -249,16 +268,22 @@ class Subsales_Season_Setup {
         $problems = $parsed['problems'];
         $keep_ids = array_map( 'intval', (array) $keep_ids );
 
-        $existing = $wpdb->get_results(
+        $everyone = $wpdb->get_results(
             "SELECT id, name, phone, email, status FROM {$wpdb->prefix}ss_team_members ORDER BY name ASC",
             ARRAY_A
         );
+        // Parents are matched against (so a pasted row can't create a second
+        // person on a parent's phone) but never listed, kept or retired here.
+        $parents  = array_flip( self::parent_ids() );
+        $existing = array_values( array_filter( $everyone, function ( $p ) use ( $parents ) {
+            return ! isset( $parents[ intval( $p['id'] ) ] );
+        } ) );
 
         // Matched on phone, because that is what a seller signs in with. A
         // changed number reads as a new person this season - agreed with the
         // admin rather than guessing at a name or email match.
         $by_phone = array();
-        foreach ( $existing as $person ) {
+        foreach ( $everyone as $person ) {
             $digits = self::normalise_phone( $person['phone'] );
             if ( '' !== $digits ) {
                 $by_phone[ $digits ] = $person;
@@ -268,6 +293,11 @@ class Subsales_Season_Setup {
         $new = array();
         $updated = array();
         foreach ( $parsed['rows'] as $row ) {
+            if ( isset( $by_phone[ $row['phone'] ] ) && isset( $parents[ intval( $by_phone[ $row['phone'] ]['id'] ) ] ) ) {
+                $problems[] = sprintf( '%s: %s is a parent\'s phone (%s, who drives). Use the seller\'s own number. This row was left out.',
+                    $row['name'], self::format_phone( $row['phone'] ), $by_phone[ $row['phone'] ]['name'] );
+                continue;
+            }
             if ( isset( $by_phone[ $row['phone'] ] ) ) {
                 $match = $by_phone[ $row['phone'] ];
                 $changes = array();

@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Black-and-white printable sheet for any team-day (line styles, not colour) with a street checklist.
 - Off for drivers until the `subsales_routes_prototype` option is set; admins can preview any team-day's driver view and sheet. Road data lives in uploads/subsales-routes/roads.json (Geofabrik Connecticut extract, ODbL).
 
+## [3.84.2] - 2026-12-11
+
+### Changed
+- Parents are left out of the season seller sheet (Users page export), the step-3 "Who is selling this year" list and the roster count. A parent is someone whose most recent sign-up was to drive. Parents are never ticked, unticked or retired by step 3, and a pasted seller row using a parent's phone is refused with a note instead of renaming the parent.
+- Text Messages (desktop) has the same This season / All seasons switch as the admin app, defaulting to this season, with a notice when older seasons have unread texts.
+
 ## [3.84.1] - 2026-12-11
 
 ### Changed

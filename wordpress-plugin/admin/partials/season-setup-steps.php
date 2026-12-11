@@ -123,7 +123,7 @@ $season_label = $status['season_label'] !== '' ? $status['season_label'] : 'no s
         // First view: everyone is assumed to be staying, which is true of most
         // of them - the admin only has to untick the ones who have left.
         global $wpdb;
-        $all_ids  = $wpdb->get_col( "SELECT id FROM {$wpdb->prefix}ss_team_members WHERE status <> 'inactive'" );
+        $all_ids  = array_map( 'intval', $wpdb->get_col( "SELECT id FROM {$wpdb->prefix}ss_team_members WHERE status <> 'inactive'" ) );
         $students = Subsales_Season_Setup::preview_students( '', $all_ids );
     }
     $kept_ids = wp_list_pluck( $students['returning'], 'id' );

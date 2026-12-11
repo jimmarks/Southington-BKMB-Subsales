@@ -120,9 +120,26 @@ function subsales_messages_list_view() {
 	$orders = $wpdb->prefix . 'ss_orders';
 
 	$convos = subsales_messages_convo_query();
+	$scope  = subsales_messages_scope();
+	$base   = admin_url( 'admin.php?page=subsales-messages' );
+	printf(
+		'<p class="subsales-scope"><a href="%s" class="button%s" aria-pressed="%s">This season</a> <a href="%s" class="button%s" aria-pressed="%s">All seasons</a></p>',
+		esc_url( $base ), 'season' === $scope ? ' button-primary' : '', 'season' === $scope ? 'true' : 'false',
+		esc_url( add_query_arg( 'scope', 'all', $base ) ), 'all' === $scope ? ' button-primary' : '', 'all' === $scope ? 'true' : 'false'
+	);
+	if ( 'season' === $scope ) {
+		// Don't let an old unread text hide behind the switch.
+		$start = subsales_messages_season_start();
+		$older = $start ? (int) $wpdb->get_var( $wpdb->prepare(
+			"SELECT COUNT(*) FROM {$msgs} WHERE direction = 'in' AND read_at IS NULL AND created_at < %s", $start ) ) : 0;
+		if ( $older > 0 ) {
+			printf( '<div class="notice notice-warning inline"><p>%d unread %s from earlier seasons. <a href="%s">Show all seasons</a></p></div>',
+				$older, 1 === $older ? 'text' : 'texts', esc_url( add_query_arg( 'scope', 'all', $base ) ) );
+		}
+	}
 
 	if ( ! $convos ) {
-		echo '<div class="notice notice-info inline"><p>No conversations yet. Once a customer replies to their receipt they will appear here.</p></div>';
+		echo '<div class="notice notice-info inline"><p>' . ( 'season' === $scope ? 'No conversations this season yet.' : 'No conversations yet.' ) . ' Once a customer replies to their receipt they will appear here.</p></div>';
 		echo '<p class="description">If replies are not arriving, check that the phone number in Twilio has this address set as its messaging webhook:<br><code>' . esc_html( rest_url( 'order-manager/v1/sms/inbound' ) ) . '</code></p>';
 		return;
 	}
@@ -249,10 +266,29 @@ function subsales_messages_convo_rows() {
 	return $out;
 }
 
-/** The grouped query, in one place so the page and the refresh cannot diverge. */
-function subsales_messages_convo_query() {
+/** 'season' (default) or 'all' - the same switch the admin phone app has. */
+function subsales_messages_scope() {
+	$s = isset( $_REQUEST['scope'] ) ? sanitize_key( wp_unslash( $_REQUEST['scope'] ) ) : 'season';
+	return 'all' === $s ? 'all' : 'season';
+}
+
+/** When the current season was created, UTC - texts are stored in UTC. */
+function subsales_messages_season_start() {
 	global $wpdb;
-	$msgs = $wpdb->prefix . 'ss_sms_messages';
+	return (string) $wpdb->get_var( $wpdb->prepare(
+		"SELECT created_at FROM {$wpdb->prefix}ss_seasons WHERE id = %d",
+		intval( Subsales_Database::current_season_id() )
+	) );
+}
+
+/** The grouped query, in one place so the page and the refresh cannot diverge. */
+function subsales_messages_convo_query( $scope = null ) {
+	global $wpdb;
+	$msgs  = $wpdb->prefix . 'ss_sms_messages';
+	$scope = $scope ? $scope : subsales_messages_scope();
+	$start = 'season' === $scope ? subsales_messages_season_start() : '';
+	// This season = any conversation with a message since the season began.
+	$having = $start ? $wpdb->prepare( ' HAVING MAX(created_at) >= %s', $start ) : '';
 	return $wpdb->get_results(
 		"SELECT phone,
 		        MAX(id) AS last_id,
@@ -262,7 +298,7 @@ function subsales_messages_convo_query() {
 		        MIN(CASE WHEN direction = 'in' AND read_at IS NULL THEN created_at END) AS oldest_unread
 		   FROM {$msgs}
 		  WHERE phone <> ''
-		  GROUP BY phone
+		  GROUP BY phone{$having}
 		  ORDER BY (SUM(CASE WHEN direction = 'in' AND read_at IS NULL THEN 1 ELSE 0 END) > 0) DESC,
 		           oldest_unread ASC,
 		           last_at DESC
@@ -286,6 +322,7 @@ function subsales_messages_list_poller() {
 			var p = new URLSearchParams();
 			p.append('action', 'subsales_convo_list');
 			p.append('nonce', nonce);
+			p.append('scope', <?php echo wp_json_encode( subsales_messages_scope() ); ?>);
 			fetch(ajaxurl, { method:'POST', credentials:'same-origin', body: p })
 				.then(function(r){ return r.json(); })
 				.then(function(j){

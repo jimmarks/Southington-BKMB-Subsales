@@ -33,7 +33,9 @@ global $wpdb;
 // Active only. Someone who left is kept as inactive so their old orders still
 // resolve to a name, but they have not "carried over" and counting them here
 // disagreed with the roster count inside step 3.
-$season_setup_people = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->prefix}ss_team_members WHERE status = 'active'" );
+$season_setup_parents = Subsales_Season_Setup::parent_ids();
+$season_setup_people = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->prefix}ss_team_members WHERE status = 'active'"
+    . ( $season_setup_parents ? ' AND id NOT IN (' . implode( ',', $season_setup_parents ) . ')' : '' ) );
 $season_setup_teams  = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->prefix}ss_teams" );
 $season_setup_steps = Subsales_Season_Setup::step_labels();
 $season_setup_nonce = wp_create_nonce( Subsales_Season_Setup::NONCE );
