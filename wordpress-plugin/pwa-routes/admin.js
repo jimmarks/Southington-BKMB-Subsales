@@ -1,0 +1,440 @@
+/* Sales Maps (prototype) - admin big-screen tool. */
+(function () {
+	'use strict';
+	var C = window.SSR || {};
+	var $ = function (s, r) { return (r || document).querySelector(s); };
+	var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+	var esc = function (v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+	var num = function (n) { return Number(n || 0).toLocaleString(); };
+
+	function api(path, opts) {
+		opts = opts || {};
+		var o = { method: opts.method || 'GET', headers: { 'X-WP-Nonce': C.nonce }, credentials: 'same-origin' };
+		if (opts.body) { o.headers['Content-Type'] = 'application/json'; o.body = JSON.stringify(opts.body); }
+		return fetch(C.api + path, o).then(function (r) {
+			return r.json().then(function (j) {
+				if (!r.ok) { throw new Error((j && j.message) || ('Request failed (' + r.status + ')')); }
+				return j;
+			});
+		});
+	}
+
+	var S = { plans: [], seasons: [], reasons: {}, plan: null, data: null, sel: null, selPiece: null, rules: [], drawing: null, actual: null };
+
+	// ---- map ---------------------------------------------------------------
+	var map = L.map('ssr-map', { preferCanvas: true, zoomControl: true }).setView([41.598, -72.878], 13);
+	L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+		maxZoom: 19, attribution: '&copy; OpenStreetMap contributors'
+	}).addTo(map);
+	var gOutlines = L.layerGroup().addTo(map);
+	var gStreets = L.layerGroup().addTo(map);
+	var gLabels = L.layerGroup().addTo(map);
+	var gRules = L.layerGroup().addTo(map);
+	var gActual = L.layerGroup().addTo(map);
+	var gDraw = L.layerGroup().addTo(map);
+
+	// One look per street state. Dash patterns carry the meaning, so the
+	// screen agrees with the black-and-white sheet.
+	function styleFor(p, inSel) {
+		if (p.major) { return { color: '#5b5b66', weight: 2, opacity: 0.55, dashArray: '1 5' }; }
+		if (p.walk <= 0 && p.blocked > 0) { return { color: '#b3261e', weight: 4, opacity: 0.85, dashArray: '2 7' }; }
+		if (p.status === 'done') { return { color: '#6b7280', weight: 3, opacity: 0.8, dashArray: '8 6' }; }
+		if (p.status === 'part') { return { color: '#b45309', weight: 4, opacity: 0.9, dashArray: '12 4 2 4' }; }
+		if (S.sel && !inSel) { return { color: '#2563eb', weight: 2.5, opacity: 0.3 }; }
+		return { color: inSel ? '#1d4ed8' : '#2563eb', weight: inSel ? 5 : 3.5, opacity: inSel ? 0.95 : 0.7 };
+	}
+
+	function draw() {
+		gOutlines.clearLayers(); gStreets.clearLayers(); gLabels.clearLayers(); gRules.clearLayers();
+		if (!S.data) { return; }
+		S.data.maps.forEach(function (m) {
+			if (!m.outline || m.outline.length < 3) { return; }
+			var on = S.sel === m.id;
+			var poly = L.polygon(m.outline.map(function (p) { return [p[1], p[0]]; }), {
+				color: '#111827', weight: on ? 3.5 : 1.5, opacity: on ? 1 : 0.6,
+				fillColor: on ? '#2563eb' : (m.left <= 0 ? '#9ca3af' : '#f59e0b'), fillOpacity: on ? 0.08 : (m.left <= 0 ? 0.18 : 0.05)
+			}).addTo(gOutlines);
+			poly.on('click', function () { selectMap(m.id); });
+			var lbl = L.marker([m.lat, m.lng], {
+				icon: L.divIcon({ className: 'ssr-num' + (on ? ' on' : '') + (m.left <= 0 ? ' gone' : ''), html: '<span>' + m.number + '</span>', iconSize: [30, 30], iconAnchor: [15, 15] }),
+				keyboard: false
+			}).addTo(gLabels);
+			lbl.on('click', function () { selectMap(m.id); });
+		});
+		S.data.pieces.forEach(function (p) {
+			var st = styleFor(p, S.sel === p.map_id);
+			(p.lines || []).forEach(function (ln) {
+				var pl = L.polyline(ln.map(function (q) { return [q[1], q[0]]; }), st).addTo(gStreets);
+				pl.on('click', function (e) { L.DomEvent.stopPropagation(e); showPiece(p.id); });
+				pl.bindTooltip(esc(p.name) + ' · ' + p.walk + ' houses', { sticky: true });
+			});
+		});
+		S.rules.forEach(function (r) {
+			if (r.kind !== 'area' || !r.area) { return; }
+			var pts = JSON.parse(r.area);
+			L.polygon(pts.map(function (p) { return [p[1], p[0]]; }), {
+				color: '#b3261e', weight: 2, dashArray: '4 4', fillColor: '#b3261e', fillOpacity: r.status === 'active' ? 0.12 : 0.04
+			}).addTo(gRules).bindTooltip((S.reasons[r.reason] || r.reason) + (r.status === 'suggested' ? ' (suggested)' : ''));
+		});
+	}
+
+	// ---- loading -----------------------------------------------------------
+	function loadPlans(selectId) {
+		return api('plans').then(function (j) {
+			S.plans = j.plans; S.seasons = j.seasons; S.reasons = j.reasons; S.target = j.target;
+			var sel = $('#ssr-plan');
+			sel.innerHTML = S.plans.length ? S.plans.map(function (p) {
+				return '<option value="' + p.id + '">' + esc(p.season || ('Season ' + p.season_id)) + ' — ' + esc(p.label) + '</option>';
+			}).join('') : '<option value="">No plans yet</option>';
+			var id = selectId || (S.plans[0] && S.plans[0].id);
+			if (id) { sel.value = id; return loadPlan(id); }
+			renderOverview();
+		});
+	}
+
+	function loadPlan(id) {
+		$('[data-pane="overview"]').innerHTML = '<p class="ssr-muted">Loading…</p>';
+		return Promise.all([api('plans/' + id), api('nosale')]).then(function (r) {
+			S.plan = id; S.data = r[0]; S.rules = r[1].rules;
+			if (!S.sel || !S.data.maps.some(function (m) { return m.id === S.sel; })) { S.sel = null; }
+			draw(); renderAll();
+			if (!S.fitted && S.data.maps.length) {
+				var b = L.latLngBounds([]);
+				S.data.maps.forEach(function (m) { (m.outline || []).forEach(function (p) { b.extend([p[1], p[0]]); }); });
+				map.fitBounds(b, { padding: [20, 20] }); S.fitted = true;
+			}
+		}).catch(fail);
+	}
+
+	function refresh() { return loadPlan(S.plan); }
+	function fail(e) { toast(e.message || String(e), true); }
+
+	function toast(msg, bad) {
+		var t = $('#ssr-toast');
+		if (!t) { t = document.createElement('div'); t.id = 'ssr-toast'; t.setAttribute('role', 'status'); document.body.appendChild(t); }
+		t.textContent = msg; t.className = bad ? 'bad on' : 'on';
+		clearTimeout(t._h); t._h = setTimeout(function () { t.className = ''; }, 3500);
+	}
+
+	function renderAll() { renderOverview(); renderMaps(); renderNosale(); renderHandout(); }
+
+	// ---- overview: capacity -------------------------------------------------
+	function renderOverview() {
+		var el = $('[data-pane="overview"]');
+		if (!S.data) {
+			el.innerHTML = '<p>No maps yet. Choose <b>New plan…</b> to draw a season\'s maps.</p>';
+			return;
+		}
+		var c = S.data.capacity, d = S.data;
+		var left = d.maps.reduce(function (a, m) { return a + m.left; }, 0);
+		var done = d.pieces.filter(function (p) { return p.status === 'done'; }).length;
+		var ratio = c.demand ? Math.min(1.5, c.walkable / c.demand) : 1;
+		var short = c.shortfall > 0;
+		el.innerHTML =
+			'<div class="ssr-cap ' + (short ? 'short' : 'ok') + '">' +
+				'<div class="ssr-cap-h">' + (short ? 'Not enough town for this many kids' : 'Enough town for everyone') + '</div>' +
+				'<div class="ssr-cap-bar"><span style="width:' + Math.round(Math.min(1, ratio) * 100) + '%"></span></div>' +
+				'<dl><div><dt>Walkable houses</dt><dd>' + num(c.walkable) + '</dd></div>' +
+				'<div><dt>Needed (' + c.per_kid + ' a kid × team-days)</dt><dd>' + num(c.demand) + '</dd></div>' +
+				(short ? '<div><dt>Short by</dt><dd>' + num(c.shortfall) + '</dd></div>' : '') + '</dl>' +
+				(short ? '<p>Each kid would get about <b>' + Math.round(c.per_kid * c.walkable / c.demand) + '</b> houses instead of ' + c.per_kid + '. Options: cap teams per day, or add an area outside the usual town.</p>' : '') +
+			'</div>' +
+			'<table class="ssr-t"><thead><tr><th>Sale day</th><th>Teams</th><th>Kids</th><th>Houses needed</th></tr></thead><tbody>' +
+			c.days.map(function (x) { return '<tr><td>' + esc(fmtDate(x.date)) + '</td><td>' + x.teams + '</td><td>' + x.kids + '</td><td>' + num(x.need) + '</td></tr>'; }).join('') +
+			'</tbody></table>' +
+			'<dl class="ssr-facts"><div><dt>Maps</dt><dd>' + d.maps.length + '</dd></div>' +
+			'<div><dt>Target size</dt><dd>' + d.plan.target + ' houses</dd></div>' +
+			'<div><dt>Still to walk</dt><dd>' + num(left) + '</dd></div>' +
+			'<div><dt>Streets done</dt><dd>' + done + ' of ' + d.pieces.length + '</dd></div></dl>' +
+			'<div class="ssr-row"><label>Map size <input type="number" id="ssr-target" min="150" max="1200" step="25" value="' + d.plan.target + '"></label>' +
+			'<button type="button" class="button" id="ssr-redraw">Redraw maps</button></div>' +
+			'<p class="ssr-muted">Redrawing replaces every map in this plan and clears its handouts and street marks.</p>' +
+			legend();
+		$('#ssr-redraw').onclick = function () {
+			if (!confirm('Redraw every map in this plan? Handouts and street marks for it are cleared.')) { return; }
+			this.disabled = true; this.textContent = 'Drawing…';
+			api('plans/' + S.plan + '/generate', { method: 'POST', body: { target: +$('#ssr-target').value } })
+				.then(function (r) { toast('Drew ' + r.maps + ' maps.'); S.sel = null; return refresh(); }).catch(fail);
+		};
+	}
+
+	function legend() {
+		return '<div class="ssr-legend"><h3>Key</h3><ul>' +
+			'<li><i class="k open"></i>To walk</li><li><i class="k done"></i>Done (closed for the season)</li>' +
+			'<li><i class="k part"></i>Part done</li><li><i class="k blocked"></i>No-sale</li>' +
+			'<li><i class="k major"></i>Don\'t walk (main road / no sidewalk)</li></ul></div>';
+	}
+
+	// ---- maps list + a map's streets -----------------------------------------
+	function renderMaps() {
+		var el = $('[data-pane="maps"]');
+		if (!S.data) { el.innerHTML = ''; return; }
+		el.innerHTML = '<table class="ssr-t ssr-click"><thead><tr><th>Map</th><th>Streets</th><th>Walkable</th><th>Left</th></tr></thead><tbody>' +
+			S.data.maps.map(function (m) {
+				return '<tr data-map="' + m.id + '" class="' + (S.sel === m.id ? 'on' : '') + '"><td><b>' + m.number + '</b></td><td>' + m.streets + '</td><td>' + num(m.walk) + '</td><td>' +
+					(m.left <= 0 ? '<span class="ssr-pill gone">Finished</span>' : num(m.left)) + '</td></tr>';
+			}).join('') + '</tbody></table>';
+		$$('tr[data-map]', el).forEach(function (tr) { tr.onclick = function () { selectMap(+tr.dataset.map, true); }; });
+	}
+
+	function selectMap(id, zoom) {
+		S.sel = id; S.selPiece = null;
+		draw(); renderMaps();
+		var m = S.data.maps.filter(function (x) { return x.id === id; })[0];
+		if (zoom && m && m.outline) { map.fitBounds(m.outline.map(function (p) { return [p[1], p[0]]; }), { padding: [30, 30] }); }
+		showMapDetail(m);
+	}
+
+	function showMapDetail(m) {
+		var el = $('#ssr-detail');
+		var ps = S.data.pieces.filter(function (p) { return p.map_id === m.id; })
+			.sort(function (a, b) { return (a.major - b.major) || a.name.localeCompare(b.name); });
+		el.hidden = false;
+		el.innerHTML = '<div class="ssr-dh"><h2>Map ' + m.number + '</h2><button type="button" class="ssr-x" aria-label="Close">×</button></div>' +
+			'<p>' + num(m.walk) + ' walkable houses · ' + num(m.left) + ' left · ' + m.streets + ' streets</p>' +
+			'<table class="ssr-t ssr-click"><thead><tr><th>Street</th><th>Nos.</th><th>Houses</th><th>State</th></tr></thead><tbody>' +
+			ps.map(function (p) {
+				return '<tr data-piece="' + p.id + '"><td>' + esc(p.name) + '</td><td class="ssr-nos">' + range(p) + '</td><td>' + p.walk +
+					(p.blocked ? ' <small>(' + p.blocked + ' no-sale)</small>' : '') + '</td><td>' + statePill(p) + '</td></tr>';
+			}).join('') + '</tbody></table>';
+		$('.ssr-x', el).onclick = function () { el.hidden = true; S.sel = null; draw(); renderMaps(); };
+		$$('tr[data-piece]', el).forEach(function (tr) { tr.onclick = function () { showPiece(+tr.dataset.piece); }; });
+	}
+
+	function range(p) { return p.min ? (p.min === p.max ? p.min : p.min + '–' + p.max) : ''; }
+
+	function statePill(p) {
+		if (p.major) { return '<span class="ssr-pill major">Don\'t walk</span>'; }
+		if (p.walk <= 0 && p.blocked) { return '<span class="ssr-pill blocked">No-sale</span>'; }
+		if (p.status === 'done') { return '<span class="ssr-pill done">Done' + (p.team ? ' · ' + esc(p.team) : '') + '</span>'; }
+		if (p.status === 'part') { return '<span class="ssr-pill part">Part</span>'; }
+		return '<span class="ssr-pill open">To walk</span>';
+	}
+
+	// ---- one street ----------------------------------------------------------
+	function showPiece(id) {
+		var p = S.data.pieces.filter(function (x) { return x.id === id; })[0];
+		if (!p) { return; }
+		if (S.sel !== p.map_id) { S.sel = p.map_id; draw(); renderMaps(); }
+		var m = S.data.maps.filter(function (x) { return x.id === p.map_id; })[0];
+		var el = $('#ssr-detail');
+		el.hidden = false;
+		var reasons = Object.keys(S.reasons).map(function (k) { return '<option value="' + k + '">' + esc(S.reasons[k]) + '</option>'; }).join('');
+		el.innerHTML = '<div class="ssr-dh"><h2>' + esc(p.name) + '</h2><button type="button" class="ssr-back">‹ Map ' + m.number + '</button></div>' +
+			'<p>' + (range(p) ? 'Nos. ' + range(p) + ' · ' : '') + p.houses + ' houses on this stretch · ' + p.walk + ' walkable · ' + statePill(p) + '</p>' +
+			(p.note ? '<p class="ssr-note">“' + esc(p.note) + '”' + (p.by ? ' — ' + esc(p.by) : '') + '</p>' : '') +
+			'<fieldset><legend>Mark it</legend><div class="ssr-row">' +
+				'<button type="button" class="button" data-st="done">Done</button>' +
+				'<button type="button" class="button" data-st="part">Part done</button>' +
+				'<button type="button" class="button" data-st="open">Not done</button></div>' +
+				'<input type="text" id="ssr-pnote" placeholder="Note (where they stopped, etc.)" maxlength="200"></fieldset>' +
+			'<fieldset><legend>Walk it?</legend><div class="ssr-row">' +
+				(p.major ? '<button type="button" class="button" data-walk="1">Kids can walk this road</button>'
+					: '<button type="button" class="button" data-walk="0">Don\'t walk (no sidewalk)</button>') + '</div></fieldset>' +
+			'<fieldset><legend>No-sale</legend>' +
+				'<div class="ssr-row"><select id="ssr-reason">' + reasons + '</select>' +
+				'<select id="ssr-scope"><option value="permanent">For good</option><option value="season">This season only</option></select></div>' +
+				'<div class="ssr-row"><button type="button" class="button" id="ssr-ns-street">Whole street</button>' +
+				'<span class="ssr-or">or numbers</span><input type="number" id="ssr-from" placeholder="from" min="0"><input type="number" id="ssr-to" placeholder="to" min="0">' +
+				'<button type="button" class="button" id="ssr-ns-range">Just these</button></div>' +
+				'<p class="ssr-muted">One house: put the same number in both boxes.</p></fieldset>' +
+			'<fieldset><legend>Move to another map</legend><div class="ssr-row"><input type="number" id="ssr-move" min="1" placeholder="Map no.">' +
+				'<button type="button" class="button" id="ssr-move-go">Move</button></div></fieldset>';
+		$('.ssr-back', el).onclick = function () { showMapDetail(m); };
+		$$('[data-st]', el).forEach(function (b) {
+			b.onclick = function () {
+				api('pieces/' + p.id, { method: 'POST', body: { status: b.dataset.st, note: $('#ssr-pnote').value } })
+					.then(function () { toast(p.name + ': ' + b.textContent); return refresh(); }).then(function () { showPiece(p.id); }).catch(fail);
+			};
+		});
+		$$('[data-walk]', el).forEach(function (b) {
+			b.onclick = function () {
+				api('pieces/' + p.id, { method: 'POST', body: { walkable: b.dataset.walk === '1' } })
+					.then(refresh).then(function () { showPiece(p.id); }).catch(fail);
+			};
+		});
+		function addRule(body) {
+			body.reason = $('#ssr-reason').value; body.scope = $('#ssr-scope').value; body.name = p.name;
+			api('nosale', { method: 'POST', body: body }).then(function () { toast('No-sale saved.'); return refresh(); })
+				.then(function () { showPiece(p.id); }).catch(fail);
+		}
+		$('#ssr-ns-street').onclick = function () { addRule({ kind: 'street' }); };
+		$('#ssr-ns-range').onclick = function () {
+			var f = +$('#ssr-from').value, t = +$('#ssr-to').value || f;
+			if (!f) { toast('Enter a house number.', true); return; }
+			addRule({ kind: 'range', from_no: f, to_no: t });
+		};
+		$('#ssr-move-go').onclick = function () {
+			var n = +$('#ssr-move').value;
+			var target = S.data.maps.filter(function (x) { return x.number === n; })[0];
+			if (!target) { toast('There is no map ' + n + '.', true); return; }
+			api('pieces/' + p.id, { method: 'POST', body: { map_id: target.id } })
+				.then(function () { toast(p.name + ' moved to map ' + n + '.'); return refresh(); }).then(function () { showPiece(p.id); }).catch(fail);
+		};
+	}
+
+	// ---- no-sale list + suggestion queue ---------------------------------------
+	function renderNosale() {
+		var el = $('[data-pane="nosale"]');
+		var sug = S.rules.filter(function (r) { return r.status === 'suggested'; });
+		var act = S.rules.filter(function (r) { return r.status === 'active'; });
+		var q = $('#ssr-queue'); q.hidden = !sug.length; q.textContent = sug.length;
+		var what = function (r) {
+			if (r.kind === 'street') { return esc(r.name); }
+			if (r.kind === 'range') { return esc(r.name) + ' ' + (r.from_no === r.to_no ? r.from_no : r.from_no + '–' + r.to_no); }
+			if (r.kind === 'area') { return 'Drawn area'; }
+			return 'House #' + r.address_id;
+		};
+		var src = { driver: 'Driver', osm: 'OpenStreetMap', admin: 'Admin' };
+		el.innerHTML =
+			'<div class="ssr-row"><button type="button" class="button button-primary" id="ssr-draw">Draw a no-sale area</button></div>' +
+			'<p class="ssr-muted">Click points around a neighbourhood, then Finish. Streets and single houses are marked from a street (click it on the map).</p>' +
+			'<h3>Waiting for a decision (' + sug.length + ')</h3>' +
+			(sug.length ? '<ul class="ssr-q">' + sug.map(function (r) {
+				return '<li data-id="' + r.id + '"><div><b>' + what(r) + '</b> · ' + esc(S.reasons[r.reason] || r.reason) +
+					'<br><small>' + esc(src[r.source] || r.source) + (r.created_by && r.source === 'driver' ? ' · ' + esc(r.created_by) : '') + (r.note ? ' · “' + esc(r.note) + '”' : '') + '</small></div>' +
+					'<div class="ssr-row"><button type="button" class="button" data-d="season">Close this season</button>' +
+					'<button type="button" class="button" data-d="permanent">Close for good</button>' +
+					'<button type="button" class="button-link" data-d="dismiss">Dismiss</button></div></li>';
+			}).join('') + '</ul>' : '<p class="ssr-muted">Nothing waiting.</p>') +
+			'<h3>Active (' + act.length + ')</h3>' +
+			(act.length ? '<table class="ssr-t"><tbody>' + act.map(function (r) {
+				return '<tr><td>' + what(r) + '</td><td>' + esc(S.reasons[r.reason] || r.reason) + '</td><td>' + (r.scope === 'season' ? 'This season' : 'For good') +
+					'</td><td><button type="button" class="button-link" data-undo="' + r.id + '">Remove</button></td></tr>';
+			}).join('') + '</tbody></table>' : '<p class="ssr-muted">None yet. Start with last year\'s highlighted no-soliciting streets.</p>');
+		$$('li[data-id] [data-d]', el).forEach(function (b) {
+			b.onclick = function () {
+				var id = b.closest('li').dataset.id;
+				api('nosale/' + id, { method: 'POST', body: { decision: b.dataset.d } }).then(function () { toast('Saved.'); return refresh(); }).catch(fail);
+			};
+		});
+		$$('[data-undo]', el).forEach(function (b) {
+			b.onclick = function () {
+				api('nosale/' + b.dataset.undo, { method: 'POST', body: { decision: 'dismiss' } }).then(refresh).catch(fail);
+			};
+		});
+		$('#ssr-draw').onclick = startDraw;
+	}
+
+	function startDraw() {
+		if (S.drawing) { return; }
+		S.drawing = [];
+		var bar = document.createElement('div');
+		bar.className = 'ssr-drawbar';
+		var reasons = Object.keys(S.reasons).map(function (k) { return '<option value="' + k + '">' + esc(S.reasons[k]) + '</option>'; }).join('');
+		bar.innerHTML = '<span>Click around the area…</span><select id="ssr-dr-reason">' + reasons + '</select>' +
+			'<select id="ssr-dr-scope"><option value="permanent">For good</option><option value="season">This season</option></select>' +
+			'<input type="text" id="ssr-dr-note" placeholder="Name or note (e.g. The Meadows condos)">' +
+			'<button type="button" class="button button-primary" id="ssr-dr-done">Finish</button><button type="button" class="button" id="ssr-dr-cancel">Cancel</button>';
+		$('#ssr-map').appendChild(bar);
+		L.DomEvent.disableClickPropagation(bar);
+		map.getContainer().style.cursor = 'crosshair';
+		var line = L.polyline([], { color: '#b3261e', dashArray: '4 4' }).addTo(gDraw);
+		function onClick(e) { S.drawing.push([e.latlng.lng, e.latlng.lat]); line.addLatLng(e.latlng); L.circleMarker(e.latlng, { radius: 4, color: '#b3261e' }).addTo(gDraw); }
+		map.on('click', onClick);
+		function end() { map.off('click', onClick); gDraw.clearLayers(); bar.remove(); map.getContainer().style.cursor = ''; S.drawing = null; }
+		$('#ssr-dr-cancel').onclick = end;
+		$('#ssr-dr-done').onclick = function () {
+			if (S.drawing.length < 3) { toast('Click at least three points.', true); return; }
+			api('nosale', { method: 'POST', body: { kind: 'area', area: S.drawing, reason: $('#ssr-dr-reason').value, scope: $('#ssr-dr-scope').value, note: $('#ssr-dr-note').value } })
+				.then(function () { end(); toast('Area saved.'); return refresh(); }).catch(fail);
+		};
+	}
+
+	// ---- hand out -------------------------------------------------------------
+	function renderHandout() {
+		var el = $('[data-pane="handout"]');
+		if (!S.data) { el.innerHTML = ''; return; }
+		el.innerHTML = '<div class="ssr-row"><label>Sale day <select id="ssr-day">' +
+			S.data.days.map(function (d) { return '<option value="' + d.id + '">' + esc(fmtDate(d.date)) + '</option>'; }).join('') +
+			'</select></label><label class="ssr-chk"><input type="checkbox" id="ssr-actual"> Show where teams really sold</label></div><div id="ssr-ho"></div>';
+		var day = $('#ssr-day');
+		if (S.day) { day.value = S.day; }
+		day.onchange = function () { S.day = +day.value; loadHandout(); if ($('#ssr-actual').checked) { loadActual(); } };
+		$('#ssr-actual').onchange = function () { if (this.checked) { loadActual(); } else { gActual.clearLayers(); } };
+		S.day = +day.value;
+		loadHandout();
+	}
+
+	function loadHandout() {
+		var box = $('#ssr-ho');
+		if (!S.day) { box.innerHTML = '<p class="ssr-muted">This season has no sale days.</p>'; return; }
+		box.innerHTML = '<p class="ssr-muted">Working it out…</p>';
+		api('plans/' + S.plan + '/handout?campaign_id=' + S.day).then(function (h) {
+			var byId = {}; S.data.maps.forEach(function (m) { byId[m.id] = m; });
+			if (!h.teams.length) { box.innerHTML = '<p class="ssr-muted">No teams signed up for this day.</p>'; return; }
+			box.innerHTML = (h.scaled ? '<p class="ssr-warn">Not enough map left for this day — every team gets about ' + Math.round(h.scale * 100) + '% of a full share.</p>' : '') +
+				'<table class="ssr-t ssr-ho"><thead><tr><th>Team</th><th>Kids</th><th>Houses</th><th>Maps</th></tr></thead><tbody>' +
+				h.teams.map(function (t) {
+					var saved = h.saved[t.team_id];
+					var nums = saved ? saved.map(function (id) { return byId[id] ? byId[id].number : '?'; }) : t.maps.map(function (m) { return m.number + (m.shared ? '' : ''); });
+					return '<tr data-team="' + t.team_id + '"><td><b>' + esc(t.team) + '</b><div class="ssr-acts">' +
+						'<button type="button" class="button-link" data-view="' + t.team_id + '">Driver view</button>' +
+						'<button type="button" class="button-link" data-print="' + t.team_id + '">Print sheet</button></div></td>' +
+						'<td>' + t.kids + '</td><td>' + num(t.target) + '</td>' +
+						'<td><input type="text" class="ssr-maps" value="' + nums.join(', ') + '" aria-label="Map numbers for ' + esc(t.team) + '">' +
+						(saved ? '' : '<div class="ssr-muted">suggested</div>') + '</td></tr>';
+				}).join('') + '</tbody></table>' +
+				'<div class="ssr-row"><button type="button" class="button button-primary" id="ssr-ho-save">Save handout</button>' +
+				'<span class="ssr-muted">A map can go to more than one team. Separate numbers with commas.</span></div>';
+			$('#ssr-ho-save').onclick = function () {
+				var teams = $$('tr[data-team]', box).map(function (tr) {
+					var ids = $('.ssr-maps', tr).value.split(/[\s,]+/).filter(Boolean).map(function (n) {
+						var m = S.data.maps.filter(function (x) { return x.number === +n; })[0]; return m ? m.id : null;
+					}).filter(Boolean);
+					return { team_id: +tr.dataset.team, maps: ids };
+				});
+				api('plans/' + S.plan + '/handout', { method: 'POST', body: { campaign_id: S.day, teams: teams } })
+					.then(function () { toast('Handout saved.'); loadHandout(); }).catch(fail);
+			};
+			$$('[data-view],[data-print]', box).forEach(function (b) {
+				b.onclick = function () {
+					var team = +(b.dataset.view || b.dataset.print);
+					var w = window.open('about:blank', '_blank');
+					api('preview-token', { method: 'POST', body: { campaign_id: S.day, team_id: team } }).then(function (r) {
+						w.location = r.url + (b.dataset.print ? '?sheet=1' : '') + '#t=' + encodeURIComponent(r.token);
+					}).catch(function (e) { w.close(); fail(e); });
+				};
+			});
+		}).catch(fail);
+	}
+
+	var teamColors = ['#1d4ed8', '#b91c1c', '#047857', '#7c3aed', '#c2410c', '#0e7490', '#a21caf', '#4d7c0f', '#be123c', '#1e3a8a', '#854d0e', '#0f766e', '#6d28d9', '#9f1239', '#155e75', '#3f6212', '#7e22ce', '#9a3412', '#065f46'];
+	function loadActual() {
+		gActual.clearLayers();
+		api('plans/' + S.plan + '/actual?campaign_id=' + S.day).then(function (r) {
+			var idx = {}, n = 0;
+			r.points.forEach(function (p) {
+				if (!(p[2] in idx)) { idx[p[2]] = teamColors[n++ % teamColors.length]; }
+				L.circleMarker([p[0], p[1]], { radius: 4, color: '#fff', weight: 1, fillColor: idx[p[2]], fillOpacity: 0.95 })
+					.bindTooltip(esc(p[3] || 'Team ' + p[2])).addTo(gActual);
+			});
+			toast(r.points.length + ' sales with GPS that day.');
+		}).catch(fail);
+	}
+
+	// ---- misc -----------------------------------------------------------------
+	function fmtDate(d) {
+		var x = new Date(d + 'T12:00:00');
+		return x.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+	}
+
+	$$('.ssr-tabs button').forEach(function (b) {
+		b.onclick = function () {
+			$$('.ssr-tabs button').forEach(function (x) { x.classList.toggle('on', x === b); });
+			$('#ssr-detail').hidden = true;
+			$$('.ssr-pane[data-pane]').forEach(function (p) { p.hidden = p.dataset.pane !== b.dataset.tab; });
+		};
+	});
+	$('#ssr-plan').onchange = function () { S.fitted = false; S.sel = null; $('#ssr-detail').hidden = true; loadPlan(+this.value); };
+	$('#ssr-new').onclick = function () {
+		var opts = S.seasons.map(function (s) { return s.id + ' = ' + s.label; }).join('\n');
+		var sid = prompt('Draw maps for which season? Enter its number:\n' + opts, S.seasons[0] ? S.seasons[0].id : '');
+		if (!sid) { return; }
+		toast('Drawing maps…');
+		api('plans', { method: 'POST', body: { season_id: +sid, label: 'Maps', target: S.target } })
+			.then(function (r) { toast('Drew ' + r.maps + ' maps.'); S.fitted = false; return loadPlans(r.id); }).catch(fail);
+	};
+
+	loadPlans();
+})();

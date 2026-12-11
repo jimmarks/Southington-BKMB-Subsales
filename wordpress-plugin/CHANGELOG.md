@@ -5,6 +5,41 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] - development only, not for this season
+
+### Added (prototype, behind a switch)
+- **Sales Maps prototype** (Subsales -> Sales Maps (prototype), admins only). Draws a season's numbered maps from the town's parcel addresses and OpenStreetMap roads: neighbourhoods are bounded by main roads, then grouped to about 450 walkable houses per map. Shows a capacity check (walkable houses against kids x team-days), a per-day handout suggestion (bigger teams first, each team's maps kept together, everyone scaled down evenly when the town runs short), and an overlay of where teams really sold on a past day.
+- No-sale marking that carries over between seasons: whole street, a range of house numbers (or one house), or a drawn area, each with a reason, for this season or for good. Private roads from OpenStreetMap arrive as suggestions for an admin to confirm. Main roads are marked don't-walk and can be flipped.
+- Driver's map at /driver-map/: sign in with name and phone (the driver sign-up's check), see today's map and the outline to stay inside, mark streets Done / Part (with a note) / Undo, and report a street (no soliciting, construction, unsafe, no sidewalk). Reports wait in the admin's No-sale queue to be closed for the season, closed for good, or dismissed. Drivers never see which houses bought.
+- Black-and-white printable sheet for any team-day (line styles, not colour) with a street checklist.
+- Off for drivers until the `subsales_routes_prototype` option is set; admins can preview any team-day's driver view and sheet. Road data lives in uploads/subsales-routes/roads.json (Geofabrik Connecticut extract, ODbL).
+
+## [3.83.0] - 2026-12-11
+
+### Added
+- Kid sign-ups can close at a set time per season (Set Up Season -> Kid sign-ups), or be closed / reopened by hand. When closed, the kids' sign-up page shows a notice and new sign-ups and new teams are refused; existing sign-ups can still switch team or drop a day. The driver sign-up is not affected.
+
+## [3.82.0] - 2026-12-10
+
+### Changed
+- Admin app texts are scoped to the current season by default, with an All seasons switch and a banner for older unread threads.
+
+### Fixed
+- Text times in the admin app were five hours late.
+
+## [3.81.3] - 2026-12-08
+
+### Changed
+- The Users page template / export / import now use the season seller sheet from Set Up Season. The old importer is left in place, unlinked.
+
+## [3.81.0] - [3.81.2] - 2026-11-20
+
+### Added
+- BKMB SubSales Admin, a phone app at /admin-portal/ for running a sale: dashboard, texts with replies, order search and edits. Sub Sale Manager role, 12-hour sign-in, login lockout.
+
+### Fixed
+- Orders list and chat screen no longer scroll sideways.
+
 ## [3.80.0] - 2026-09-29
 
 ### Added
