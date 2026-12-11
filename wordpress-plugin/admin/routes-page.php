@@ -47,4 +47,5 @@ window.SSR = <?php echo wp_json_encode( array(
 ) ); ?>;
 </script>
 <script src="<?php echo esc_url( $base . 'vendor/leaflet/leaflet.js' ); ?>"></script>
+<script src="<?php echo esc_url( $base . 'vendor/qrcode.js' ); ?>"></script>
 <script src="<?php echo esc_url( $base . 'admin.js?v=' . $v ); ?>"></script>

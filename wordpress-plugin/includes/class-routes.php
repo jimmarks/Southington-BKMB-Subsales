@@ -1647,9 +1647,10 @@ class Subsales_Routes {
 		if ( $path !== 'driver-map' ) {
 			return;
 		}
-		if ( ! self::enabled() && ! current_user_can( 'manage_options' ) ) {
-			return; // a normal 404 until the prototype is switched on; admins can preview
-		}
+		// The page itself holds no data - every call behind it is gated - so it
+		// loads for anyone. That lets an admin's preview link (token in the
+		// #hash) open on a phone that isn't signed in. Real driver sign-in
+		// still refuses until the prototype is switched on.
 		global $wp_query;
 		$wp_query->is_404 = false;
 		status_header( 200 );

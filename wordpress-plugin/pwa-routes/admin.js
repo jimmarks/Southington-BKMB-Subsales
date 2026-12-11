@@ -403,16 +403,47 @@
 				api('plans/' + S.plan + '/handout', { method: 'POST', body: { campaign_id: S.day, teams: teams } })
 					.then(function () { toast('Handout saved.'); loadHandout(); }).catch(fail);
 			};
-			$$('[data-view],[data-print]', box).forEach(function (b) {
+			$$('[data-print]', box).forEach(function (b) {
 				b.onclick = function () {
-					var team = +(b.dataset.view || b.dataset.print);
 					var w = window.open('about:blank', '_blank');
-					api('preview-token', { method: 'POST', body: { campaign_id: S.day, team_id: team } }).then(function (r) {
-						w.location = r.url + (b.dataset.print ? '?sheet=1' : '') + '#t=' + encodeURIComponent(r.token);
+					api('preview-token', { method: 'POST', body: { campaign_id: S.day, team_id: +b.dataset.print } }).then(function (r) {
+						w.location = r.url + '?sheet=1#t=' + encodeURIComponent(r.token);
 					}).catch(function (e) { w.close(); fail(e); });
 				};
 			});
+			$$('[data-view]', box).forEach(function (b) {
+				b.onclick = function () {
+					var tr = b.closest('tr');
+					api('preview-token', { method: 'POST', body: { campaign_id: S.day, team_id: +b.dataset.view } }).then(function (r) {
+						phoneDialog(r.url + '#t=' + encodeURIComponent(r.token), $('b', tr).textContent);
+					}).catch(fail);
+				};
+			});
 		}).catch(fail);
+	}
+
+	// The driver's view for one team-day, to open here or scan onto a phone.
+	// The link works for 16 hours and only ever shows that one team-day.
+	function phoneDialog(url, team) {
+		var d = document.createElement('div');
+		d.className = 'ssr-modal';
+		var qr = '';
+		if (window.qrcode) {
+			var q = window.qrcode(0, 'M'); q.addData(url); q.make();
+			qr = q.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+		}
+		d.innerHTML = '<div class="ssr-modal-card" role="dialog" aria-modal="true" aria-label="Driver view for ' + esc(team) + '">' +
+			'<div class="ssr-dh"><h2>Driver view — ' + esc(team) + '</h2><button type="button" class="ssr-x" aria-label="Close">×</button></div>' +
+			'<p>Scan with your phone\'s camera to try it as the driver would. The link works for 16 hours and shows only this team\'s day. Marks made there are real.</p>' +
+			'<div class="ssr-qr">' + qr + '</div>' +
+			'<div class="ssr-row"><button type="button" class="button button-primary" id="ssr-open">Open here</button>' +
+			'<button type="button" class="button" id="ssr-copy">Copy link</button></div></div>';
+		document.body.appendChild(d);
+		var close = function () { d.remove(); };
+		$('.ssr-x', d).onclick = close;
+		d.onclick = function (e) { if (e.target === d) { close(); } };
+		$('#ssr-open', d).onclick = function () { window.open(url, '_blank'); };
+		$('#ssr-copy', d).onclick = function () { navigator.clipboard.writeText(url).then(function () { toast('Link copied.'); }); };
 	}
 
 	var teamColors = ['#1d4ed8', '#b91c1c', '#047857', '#7c3aed', '#c2410c', '#0e7490', '#a21caf', '#4d7c0f', '#be123c', '#1e3a8a', '#854d0e', '#0f766e', '#6d28d9', '#9f1239', '#155e75', '#3f6212', '#7e22ce', '#9a3412', '#065f46'];
