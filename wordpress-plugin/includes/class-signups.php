@@ -235,16 +235,79 @@ class Subsales_Signups {
             return new WP_Error( 'missing_phone', 'Phone number is required', array( 'status' => 400 ) );
         }
 
+        $name = $request->get_param( 'name' );
+        if ( empty( $name ) ) {
+            $body = $request->get_json_params();
+            $name = isset( $body['name'] ) ? $body['name'] : '';
+        }
+
         // Canonical reader (uses real campaign_name/campaign_date columns)
         $lookup = Subsales_Database::get_member_signups_by_phone( $phone );
 
-        return rest_ensure_response( $lookup['signups'] );
+        // A phone number alone no longer returns a child's name and sale days:
+        // the name has to go with it, checked the way the driver page checks
+        // it. A miss looks exactly like "no sign-ups", so it can't be used to
+        // test whether a number is on file.
+        if ( ! $lookup['user'] || ! Subsales_Driver_Signup::name_matches( (string) $name, $lookup['user']['name'] ) ) {
+            return rest_ensure_response( array() );
+        }
+
+        // The token that lets this page switch or drop THIS child's days.
+        $response = rest_ensure_response( $lookup['signups'] );
+        $response->header( 'X-Signup-Token', self::issue_edit_token( $lookup['user']['id'] ) );
+        return $response;
+    }
+
+    /* Switching team and dropping a day used to take only the sign-up's
+       number, which counts up from 1 - anyone could move or cancel any
+       child's day. Now the look-up above (name + phone) hands the page a
+       token for that child, good for two hours, and a change must carry it
+       and be for one of that child's own sign-ups. */
+
+    const EDIT_TOKEN_HOURS = 2;
+
+    private static function edit_token_key() {
+        return wp_salt( 'auth' ) . '|subsales-signup-edit';
+    }
+
+    public static function issue_edit_token( $member_id ) {
+        $body = intval( $member_id ) . '.' . ( time() + self::EDIT_TOKEN_HOURS * HOUR_IN_SECONDS );
+        return $body . '.' . hash_hmac( 'sha256', $body, self::edit_token_key() );
+    }
+
+    /** Member id the token was issued to, or 0. */
+    public static function read_edit_token( $token ) {
+        $p = explode( '.', (string) $token );
+        if ( count( $p ) !== 3 || intval( $p[1] ) < time() ) {
+            return 0;
+        }
+        return hash_equals( hash_hmac( 'sha256', $p[0] . '.' . $p[1], self::edit_token_key() ), $p[2] ) ? intval( $p[0] ) : 0;
+    }
+
+    /** The sign-up must exist and belong to the child the token was issued to. */
+    private static function check_edit( $request ) {
+        global $wpdb;
+        $member = self::read_edit_token( $request->get_header( 'X-Signup-Token' ) );
+        if ( ! $member ) {
+            return new WP_Error( 'look_up_again', 'Please look yourself up again (name and phone), then try that again.', array( 'status' => 401 ) );
+        }
+        $owner = (int) $wpdb->get_var( $wpdb->prepare(
+            "SELECT user_id FROM {$wpdb->prefix}ss_signups WHERE id = %d", intval( $request->get_param( 'id' ) )
+        ) );
+        if ( $owner !== $member ) {
+            return new WP_Error( 'not_yours', 'That sign-up isn\'t one of yours.', array( 'status' => 403 ) );
+        }
+        return true;
     }
     
     /**
      * PUT /my-signups/{id} - Update signup (team switch)
      */
     public static function rest_update_signup( $request ) {
+        $ok = self::check_edit( $request );
+        if ( is_wp_error( $ok ) ) {
+            return $ok;
+        }
         $body    = $request->get_json_params();
         $team_id = isset( $body['team_id'] ) ? intval( $body['team_id'] ) : 0;
         $result  = self::change_team(
@@ -471,6 +534,10 @@ class Subsales_Signups {
      * DELETE /my-signups/{id} - Delete signup
      */
     public static function rest_delete_signup( $request ) {
+        $ok = self::check_edit( $request );
+        if ( is_wp_error( $ok ) ) {
+            return $ok;
+        }
         return rest_ensure_response( self::cancel_signup( intval( $request->get_param( 'id' ) ) ) );
     }
 

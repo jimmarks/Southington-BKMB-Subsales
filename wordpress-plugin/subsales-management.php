@@ -3,7 +3,7 @@
  * Plugin Name: Subsales Management
  * Plugin URI: https://github.com/jimmarks/Southington-BKMB-Subsales
  * Description: A comprehensive order management system for mobile app synchronization with WordPress backend. Includes multi-team management, Google Maps integration, and professional admin interface. ⚠️ WARNING: By default, deleting this plugin will permanently remove ALL data. Configure deletion settings in BKMB Subsales → Settings.
- * Version: 3.84.3
+ * Version: 3.84.4
  * Author: Jim Marks
  * Author URI: https://github.com/jimmarks
  * Requires at least: 5.0
@@ -34,7 +34,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 // ---- Plugin constants ----
-if ( ! defined( 'SUBSALES_VERSION' ) ) define( 'SUBSALES_VERSION', '3.84.3' );
+if ( ! defined( 'SUBSALES_VERSION' ) ) define( 'SUBSALES_VERSION', '3.84.4' );
 if ( ! defined( 'SUBSALES_PLUGIN_URL' ) ) define( 'SUBSALES_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 if ( ! defined( 'SUBSALES_PLUGIN_PATH' ) ) define( 'SUBSALES_PLUGIN_PATH', plugin_dir_path( __FILE__ ) );
 if ( ! defined( 'SUBSALES_PLUGIN_BASENAME' ) ) define( 'SUBSALES_PLUGIN_BASENAME', plugin_basename( __FILE__ ) );
@@ -5279,8 +5279,10 @@ function subsales_serve_signup_page() {
                     const response = await fetch(apiBase + '/my-signups', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ phone: userData.phone })
+                        body: JSON.stringify({ phone: userData.phone, name: userData.name || '' })
                     });
+                    // Lets this page switch or drop this child's days for two hours.
+                    if (response.headers.get('X-Signup-Token')) { window.subsalesSignupToken = response.headers.get('X-Signup-Token'); }
                     
                     if (!response.ok) {
                         console.error('loadUserSignups: Response not OK', response.status, response.statusText);
@@ -5458,7 +5460,8 @@ function subsales_serve_signup_page() {
                         if (confirm('Are you sure you want to remove this registration?')) {
                             try {
                                 const response = await fetch(apiBase + '/my-signups/' + signup.signup_id, {
-                                    method: 'DELETE'
+                                    method: 'DELETE',
+                                    headers: { 'X-Signup-Token': window.subsalesSignupToken || '' }
                                 });
                                 
                                 if (response.ok) {
@@ -5529,7 +5532,7 @@ function subsales_serve_signup_page() {
                         try {
                             const response = await fetch(apiBase + '/my-signups/' + signup.signup_id, {
                                 method: 'PUT',
-                                headers: { 'Content-Type': 'application/json' },
+                                headers: { 'Content-Type': 'application/json', 'X-Signup-Token': window.subsalesSignupToken || '' },
                                 body: JSON.stringify({ team_id: parseInt(selectedTeam.id, 10) })
                             });
                             const data = await response.json();
@@ -5809,7 +5812,8 @@ function subsales_serve_signup_page() {
                 document.getElementById('mini-reg').classList.remove('hidden');
                 
                 try {
-                    const response = await fetch(apiBase + '/my-signups?phone=' + encodeURIComponent(userData.phone));
+                    const response = await fetch(apiBase + '/my-signups?phone=' + encodeURIComponent(userData.phone) + '&name=' + encodeURIComponent(userData.name || ''));
+                    if (response.headers.get('X-Signup-Token')) { window.subsalesSignupToken = response.headers.get('X-Signup-Token'); }
                     const data = await response.json();
                     
                     const regList = document.getElementById('reg-list');
