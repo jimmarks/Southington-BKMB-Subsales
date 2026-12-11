@@ -49,6 +49,20 @@ class Subsales_Routes {
 		return (bool) get_option( self::FLAG, 0 );
 	}
 
+	/** Members allowed to sign in to the driver map while it is still off. */
+	public static function testers() {
+		return array_map( 'intval', (array) get_option( 'subsales_routes_testers', array() ) );
+	}
+
+	public static function is_tester( $member_id ) {
+		return $member_id && in_array( intval( $member_id ), self::testers(), true );
+	}
+
+	/** The team-day testers see when they aren't really driving today: "campaign:team". */
+	public static function demo_day() {
+		return (string) get_option( 'subsales_routes_demo', '' );
+	}
+
 	public static function init() {
 		add_action( 'init', array( __CLASS__, 'ensure_tables' ) );
 		add_action( 'rest_api_init', array( __CLASS__, 'register_routes' ) );
@@ -1401,6 +1415,13 @@ class Subsales_Routes {
 				$who['member_id'], current_time( 'Y-m-d' )
 			), ARRAY_A );
 			$plan = $rows ? self::plan_for_season( intval( $rows[0]['season_id'] ) ) : null;
+			if ( ( ! $rows || ! $plan ) && self::is_tester( $who['member_id'] ) && self::demo_day() !== '' ) {
+				list( $cid, $tid ) = array_map( 'intval', explode( ':', self::demo_day() ) );
+				$season = (int) $wpdb->get_var( $wpdb->prepare( "SELECT season_id FROM {$wpdb->prefix}ss_campaigns WHERE id = %d", $cid ) );
+				$plan   = self::plan_for_season( $season );
+				$rows   = array( array( 'campaign_id' => $cid, 'team_id' => $tid ) );
+				$demo   = true;
+			}
 		}
 		if ( ! $plan ) {
 			return array( 'plan_id' => 0, 'days' => array(), 'message' => $rows ? 'No sales maps have been made for this season yet.' : 'You are not signed up to drive today.' );
@@ -1425,7 +1446,7 @@ class Subsales_Routes {
 				'date' => $date, 'maps' => $data['maps'], 'pieces' => $data['pieces'], 'next' => $next );
 		}
 		return array( 'plan_id' => intval( $plan['id'] ), 'days' => $days, 'reasons' => self::REASONS,
-			'preview' => $who['preview'] !== '', 'driver' => $who['preview'] !== '' ? 'Admin preview' : self::driver_name( $who ),
+			'preview' => $who['preview'] !== '', 'demo' => ! empty( $demo ), 'driver' => $who['preview'] !== '' ? 'Admin preview' : self::driver_name( $who ),
 			'message' => $days ? '' : 'You are not driving today, or your team has no map yet.' );
 	}
 
@@ -1440,7 +1461,7 @@ class Subsales_Routes {
 		$drv   = function( $r ) {
 			if ( Subsales_Routes::enabled() ) { return true; }
 			$who = Subsales_Routes::read_token( $r->get_header( 'X-Driver-Token' ) ?: $r->get_param( 'token' ) );
-			return $who && $who['preview'] !== '';
+			return $who && ( $who['preview'] !== '' || Subsales_Routes::is_tester( $who['member_id'] ) );
 		};
 
 		register_rest_route( $ns, '/routes/plans', array(
@@ -1477,7 +1498,11 @@ class Subsales_Routes {
 		// Driver side: off entirely unless the prototype is switched on. The
 		// sign-in rides the existing login rate limit in Caddy.
 		register_rest_route( $ns, '/routes/driver/login', array(
-			'methods' => 'POST', 'callback' => array( __CLASS__, 'rest_driver_login' ), 'permission_callback' => $on,
+			'methods' => 'POST', 'callback' => array( __CLASS__, 'rest_driver_login' ), 'permission_callback' => '__return_true',
+		) );
+		register_rest_route( $ns, '/routes/demo', array(
+			array( 'methods' => 'GET', 'callback' => array( __CLASS__, 'rest_demo' ), 'permission_callback' => $admin ),
+			array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'rest_demo_save' ), 'permission_callback' => $admin ),
 		) );
 		register_rest_route( $ns, '/routes/driver/today', array(
 			'methods' => 'GET', 'callback' => array( __CLASS__, 'rest_driver_today' ), 'permission_callback' => $drv,
@@ -1639,6 +1664,43 @@ class Subsales_Routes {
 		return is_wp_error( $res ) ? $res : rest_ensure_response( array( 'success' => true ) );
 	}
 
+	/** Who may try the driver map, and which team-day they see. */
+	public static function rest_demo() {
+		global $wpdb;
+		$ids  = self::testers();
+		$list = $ids ? $wpdb->get_results( 'SELECT id, name FROM ' . $wpdb->prefix . 'ss_team_members WHERE id IN (' . implode( ',', $ids ) . ')', ARRAY_A ) : array();
+		$demo = self::demo_day();
+		$label = '';
+		if ( $demo !== '' ) {
+			list( $cid, $tid ) = array_map( 'intval', explode( ':', $demo ) );
+			$date  = $wpdb->get_var( $wpdb->prepare( "SELECT campaign_date FROM {$wpdb->prefix}ss_campaigns WHERE id = %d", $cid ) );
+			$team  = $wpdb->get_var( $wpdb->prepare( "SELECT name FROM {$wpdb->prefix}ss_teams WHERE id = %d", $tid ) );
+			$label = trim( $team . ' — ' . $date, ' —' );
+		}
+		return rest_ensure_response( array( 'testers' => $list, 'demo' => $demo, 'demo_label' => $label, 'url' => home_url( '/driver-map/' ), 'enabled' => self::enabled() ) );
+	}
+
+	public static function rest_demo_save( $r ) {
+		global $wpdb;
+		$ids = self::testers();
+		if ( $r->get_param( 'remove' ) ) {
+			$ids = array_values( array_diff( $ids, array( intval( $r->get_param( 'remove' ) ) ) ) );
+		}
+		if ( $r->get_param( 'phone' ) ) {
+			$phone = preg_replace( '/\D/', '', (string) $r->get_param( 'phone' ) );
+			$m = $wpdb->get_row( $wpdb->prepare( "SELECT id, name FROM {$wpdb->prefix}ss_team_members WHERE phone = %s", $phone ), ARRAY_A );
+			if ( ! $m || ! Subsales_Driver_Signup::name_matches( (string) $r->get_param( 'name' ), $m['name'] ) ) {
+				return new WP_Error( 'not_found', 'No one with that name and phone number is in the system.', array( 'status' => 404 ) );
+			}
+			$ids[] = intval( $m['id'] );
+		}
+		update_option( 'subsales_routes_testers', array_values( array_unique( $ids ) ), false );
+		if ( $r->get_param( 'campaign_id' ) && $r->get_param( 'team_id' ) ) {
+			update_option( 'subsales_routes_demo', intval( $r->get_param( 'campaign_id' ) ) . ':' . intval( $r->get_param( 'team_id' ) ), false );
+		}
+		return self::rest_demo();
+	}
+
 	/** A token that shows the driver screen for one team-day, for admins. */
 	public static function rest_preview_token( $r ) {
 		$cid = intval( $r->get_param( 'campaign_id' ) );
@@ -1656,7 +1718,11 @@ class Subsales_Routes {
 		if ( ! $m || ! Subsales_Driver_Signup::name_matches( $name, $m['name'] ) ) {
 			return new WP_Error( 'not_found', 'We could not find a driver with that name and phone number.', array( 'status' => 404 ) );
 		}
-		$drives = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$wpdb->prefix}ss_signups WHERE user_id = %d AND is_driver = 1 AND status = 'active'", $m['id'] ) );
+		// Until the map is switched on, only the people an admin listed can sign in.
+		if ( ! self::enabled() && ! self::is_tester( $m['id'] ) ) {
+			return new WP_Error( 'not_found', 'We could not find a driver with that name and phone number.', array( 'status' => 404 ) );
+		}
+		$drives = self::is_tester( $m['id'] ) ? 1 : (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$wpdb->prefix}ss_signups WHERE user_id = %d AND is_driver = 1 AND status = 'active'", $m['id'] ) );
 		if ( ! $drives ) {
 			return new WP_Error( 'not_found', 'We could not find a driver with that name and phone number.', array( 'status' => 404 ) );
 		}

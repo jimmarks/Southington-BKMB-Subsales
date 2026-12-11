@@ -102,3 +102,13 @@
 .ssr-car span { display: inline-block; transform: translate(-50%, -100%); white-space: nowrap; background: #111827; color: #fff; font: 600 12px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; padding: 4px 8px; border-radius: 6px; box-shadow: 0 1px 4px rgba(0,0,0,.35); }
 .ssr-car small { display: block; font-weight: 400; opacity: .8; }
 .ssr-car.old span { background: #6b7280; }
+.ssr-demo { border: 1px solid #c5d9ed; background: #f0f6fc; border-radius: 6px; padding: 10px 12px; margin: 12px 0; }
+.ssr-demo h3 { margin: 0 0 4px; font-size: 14px; }
+.ssr-demo p { margin: 6px 0; }
+.ssr-testers { margin: 4px 0; }
+.ssr-testers li { margin: 2px 0; }
+.ssr-demo input[type=text], .ssr-demo input[type=tel] { width: 130px; }
+.ssr-demo-qr { display: flex; gap: 10px; align-items: center; }
+.ssr-qr.small svg { width: 110px; height: 110px; }
+.ssr-ho .ssr-acts .button-link { margin-right: 8px; }
+.ssr-ho .ssr-acts .button-link + .button-link { margin-left: 0; }

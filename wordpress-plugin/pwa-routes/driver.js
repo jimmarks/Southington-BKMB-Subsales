@@ -149,6 +149,7 @@
 				' · Map ' + day.maps.map(function (m) { return m.number; }).join(', ') + '</div></div>' +
 				'<button type="button" class="link" id="so">' + (d.preview ? 'Close' : 'Sign out') + '</button></header>' +
 			(d.preview ? '<div class="banner">Admin preview — this is what the driver sees. Marks you make here are real.</div>' : '') +
+			(d.demo ? '<div class="banner">Demo — you aren\'t driving today, so this is a practice team-day. Marks you make here are real.</div>' : '') +
 			(d.days.length > 1 ? '<nav class="days">' + d.days.map(function (x, i) { return '<button type="button" data-day="' + i + '" class="' + (i === S.day ? 'on' : '') + '">' + esc(x.team) + '</button>'; }).join('') + '</nav>' : '') +
 			'<div id="map" class="map" role="img" aria-label="Map of your area"></div>' +
 			mapBar(day) +

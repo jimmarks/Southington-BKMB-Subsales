@@ -165,7 +165,9 @@
 			'<div class="ssr-row"><label>Map size <input type="number" id="ssr-target" min="150" max="1200" step="25" value="' + d.plan.target + '"></label>' +
 			'<button type="button" class="button" id="ssr-redraw">Redraw maps</button></div>' +
 			'<p class="ssr-muted">Redrawing replaces every map in this plan and clears its handouts and street marks.</p>' +
+			'<div id="ssr-demo" class="ssr-demo"></div>' +
 			legend();
+		loadDemo();
 		$('#ssr-redraw').onclick = function () {
 			if (!confirm('Redraw every map in this plan? Handouts and street marks for it are cleared.')) { return; }
 			this.disabled = true; this.textContent = 'Drawing…';
@@ -392,7 +394,8 @@
 					var nums = saved ? saved.map(function (id) { return byId[id] ? byId[id].number : '?'; }) : t.maps.map(function (m) { return m.number + (m.shared ? '' : ''); });
 					return '<tr data-team="' + t.team_id + '"><td><b>' + esc(t.team) + '</b><div class="ssr-acts">' +
 						'<button type="button" class="button-link" data-view="' + t.team_id + '">Driver view</button>' +
-						'<button type="button" class="button-link" data-print="' + t.team_id + '">Print sheet</button></div></td>' +
+						'<button type="button" class="button-link" data-print="' + t.team_id + '">Print sheet</button>' +
+						'<button type="button" class="button-link" data-demo="' + t.team_id + '">Use for phone demo</button></div></td>' +
 						'<td>' + t.kids + '</td><td>' + num(t.target) + '</td>' +
 						'<td><input type="text" class="ssr-maps" value="' + nums.join(', ') + '" aria-label="Map numbers for ' + esc(t.team) + '">' +
 						(saved ? '' : '<div class="ssr-muted">suggested</div>') +
@@ -421,6 +424,13 @@
 					}).catch(function (e) { w.close(); fail(e); });
 				};
 			});
+			$$('[data-demo]', box).forEach(function (b) {
+				b.onclick = function () {
+					api('demo', { method: 'POST', body: { campaign_id: S.day, team_id: +b.dataset.demo } }).then(function (r) {
+						toast('Phone demo now shows ' + r.demo_label + '.');
+					}).catch(fail);
+				};
+			});
 			$$('[data-view]', box).forEach(function (b) {
 				b.onclick = function () {
 					var tr = b.closest('tr');
@@ -428,6 +438,30 @@
 						phoneDialog(r.url + '#t=' + encodeURIComponent(r.token), $('b', tr).textContent);
 					}).catch(fail);
 				};
+			});
+		}).catch(fail);
+	}
+
+	// People allowed to sign in to the driver map before it's switched on,
+	// and the team-day they see when they aren't really driving today.
+	function loadDemo() {
+		var el = $('#ssr-demo');
+		if (!el) { return; }
+		api('demo').then(function (d) {
+			var qr = '';
+			if (window.qrcode) { var q = window.qrcode(0, 'M'); q.addData(d.url); q.make(); qr = q.createSvgTag({ cellSize: 3, margin: 1, scalable: true }); }
+			el.innerHTML = '<h3>Try it on your phone</h3>' +
+				'<p>' + (d.enabled ? 'The driver map is switched on for every driver.' : 'The driver map is off for drivers. These people can sign in to it anyway, with their own name and phone:') + '</p>' +
+				'<ul class="ssr-testers">' + (d.testers.length ? d.testers.map(function (t) {
+					return '<li>' + esc(t.name) + ' <button type="button" class="button-link" data-untest="' + t.id + '">Remove</button></li>'; }).join('') : '<li class="ssr-muted">Nobody yet.</li>') + '</ul>' +
+				'<div class="ssr-row"><input type="text" id="ssr-tn" placeholder="Name"><input type="tel" id="ssr-tp" placeholder="Phone"><button type="button" class="button" id="ssr-tadd">Add</button></div>' +
+				'<p>They see <b>' + (d.demo_label ? esc(d.demo_label) : 'nothing yet') + '</b> — pick another with <b>Use for phone demo</b> in Hand out. On a day they really drive, they see that instead.</p>' +
+				'<div class="ssr-demo-qr"><div class="ssr-qr small">' + qr + '</div><div><b>' + esc(d.url) + '</b><br><span class="ssr-muted">Scan to open, then sign in. Add it to the home screen to keep it.</span></div></div>';
+			$('#ssr-tadd').onclick = function () {
+				api('demo', { method: 'POST', body: { name: $('#ssr-tn').value, phone: $('#ssr-tp').value } }).then(function () { toast('Added.'); loadDemo(); }).catch(fail);
+			};
+			$$('[data-untest]', el).forEach(function (b) {
+				b.onclick = function () { api('demo', { method: 'POST', body: { remove: +b.dataset.untest } }).then(loadDemo).catch(fail); };
 			});
 		}).catch(fail);
 	}

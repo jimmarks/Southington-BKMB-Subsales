@@ -18,12 +18,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Black-and-white printable sheet for any team-day (line styles, not colour) with a street checklist.
 - Off for drivers until the `subsales_routes_prototype` option is set; admins can preview any team-day's driver view and sheet. Road data lives in uploads/subsales-routes/roads.json (Geofabrik Connecticut extract, ODbL).
 
+## [3.84.1] - 2026-12-11
+
+### Changed
+- The driver hand-off identifies the driver the same way the rest of the sales app does; the extra signed token from 3.84.0 is gone, so nobody has to sign in again.
+
+### Added (Sales Maps prototype)
+- "Try it on your phone": admins list people who may sign in to the driver map before it is switched on, and pick the team-day they see (Hand out -> Use for phone demo). On a day they really drive, they see that instead.
+
 ## [3.84.0] - 2026-12-11
 
 ### Added
 - **Driver hand-off.** The driver's money screen has "Hand off to another driver": enter the new adult's name and phone, and they become a second driver for that team today (nobody is removed). The screen reminds both to count the cash and checks first. The new driver signs in to the sales app with that name and phone.
 - **Admins can add a driver for today** from the admin app's Dashboard ("Drivers today" lists every team selling today and its drivers), for when the first driver has already left.
-- Sign-in to the sales app now returns a signed app token. The hand-off requires it rather than trusting the X-User-ID header alone, so a phone signed in before this version must sign in again to hand off.
 - A phone number already on file must go with the same name, and a child selling this season can't be made a driver.
 
 ## [3.83.0] - 2026-12-11

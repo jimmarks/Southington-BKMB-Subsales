@@ -3,41 +3,13 @@
  * Driver hand-off: the parent driving a team today passes the day to another
  * adult mid-sale. The new person becomes a second driver for that team-day,
  * and the first driver stays on the record (both can open the money view).
- *
- * Also: a small signed app token, issued at sign-in to the sales app. Every
- * other sales-app call still identifies the user by X-User-ID alone; the
- * hand-off, which adds a person with access to a team's money and children's
- * names, does not trust that on its own.
+ * Identifies the caller the same way the rest of the sales app does.
  *
  * @package Subsales_Management
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
-}
-
-class Subsales_App_Token {
-
-	const DAYS = 14; // long enough to cover a sale weekend and offline sync
-
-	private static function key() {
-		return wp_salt( 'auth' ) . '|subsales-app';
-	}
-
-	public static function issue( $member_id ) {
-		$exp  = time() + self::DAYS * DAY_IN_SECONDS;
-		$body = intval( $member_id ) . '.' . $exp;
-		return $body . '.' . hash_hmac( 'sha256', $body, self::key() );
-	}
-
-	/** True when $token was issued to $member_id and has not expired. */
-	public static function verify( $token, $member_id ) {
-		$p = explode( '.', (string) $token );
-		if ( count( $p ) !== 3 || intval( $p[0] ) !== intval( $member_id ) || intval( $p[1] ) < time() ) {
-			return false;
-		}
-		return hash_equals( hash_hmac( 'sha256', $p[0] . '.' . $p[1], self::key() ), $p[2] );
-	}
 }
 
 class Subsales_Driver_Handoff {
@@ -61,12 +33,8 @@ class Subsales_Driver_Handoff {
 		global $wpdb;
 		$user_id = intval( $request->get_header( 'X-User-ID' ) );
 		$team_id = intval( $request->get_header( 'X-Team-ID' ) );
-		$token   = (string) $request->get_header( 'X-App-Token' );
 		if ( ! $user_id || ! $team_id ) {
 			return new WP_Error( 'signed_out', 'Please sign in again.', array( 'status' => 401 ) );
-		}
-		if ( ! Subsales_App_Token::verify( $token, $user_id ) ) {
-			return new WP_Error( 'old_sign_in', 'Please sign out and sign back in, then try the hand-off again.', array( 'status' => 401 ) );
 		}
 		$campaign_id = (int) $wpdb->get_var( $wpdb->prepare(
 			"SELECT s.campaign_id FROM {$wpdb->prefix}ss_signups s

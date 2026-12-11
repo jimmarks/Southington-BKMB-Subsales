@@ -884,7 +884,6 @@
       try {
         const h = driverHeaders();
         h['Content-Type'] = 'application/json';
-        h['X-App-Token'] = localStorage.getItem('appToken') || '';
         const r = await fetch((apiBase ? apiBase : '/wp-json/order-manager/v1') + '/driver/handoff', { method: 'POST', headers: h, body: JSON.stringify({ name: f.name.value, phone: f.phone.value }) });
         const j = await r.json().catch(function(){ return {}; });
         if (!r.ok) throw new Error(j.message || 'Could not add the driver. Try again.');
@@ -2814,7 +2813,6 @@
           localStorage.setItem('driverTeamIds', JSON.stringify(dt.map(String)));
         } catch(e){}
         try { localStorage.setItem('userPhone', phoneDigits); } catch(e){}
-        try { if (data.user && data.user.app_token) localStorage.setItem('appToken', data.user.app_token); } catch(e){}
         
         // Store team member authentication credentials for PUT requests
         try { localStorage.setItem('memberEmail', data.user.email || ''); } catch(e){}
@@ -4773,7 +4771,6 @@
         // older version; nothing writes it any more.
         localStorage.removeItem('userRole');
         localStorage.removeItem('driverTeamIds');
-        localStorage.removeItem('appToken');
         // Tear down the driver money view so the next login starts clean.
         try{ driverExitMode(); }catch(e){}
         // ...and put the header back to its logged-out state.
