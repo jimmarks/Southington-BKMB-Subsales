@@ -25,7 +25,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Subsales_Routes {
 
 	const FLAG            = 'subsales_routes_prototype';
-	const DB_VERSION      = '0.1.1';
+	const DB_VERSION      = '0.1.2';
 	const TARGET_OPTION   = 'subsales_routes_target';
 	const PER_KID_OPTION  = 'subsales_routes_per_kid';
 	const DEFAULT_TARGET  = 450; // median houses per team-day, 2026 season order GPS
@@ -90,6 +90,7 @@ class Subsales_Routes {
 			plan_id bigint(20) unsigned NOT NULL,
 			number smallint(6) NOT NULL,
 			outline longtext,
+			tint tinyint(4) NOT NULL DEFAULT 0,
 			lat decimal(10,7) DEFAULT NULL,
 			lng decimal(10,7) DEFAULT NULL,
 			PRIMARY KEY  (id),
@@ -281,6 +282,229 @@ class Subsales_Routes {
 		array_pop( $lo );
 		array_pop( $up );
 		return array_merge( $lo, $up );
+	}
+
+	/**
+	 * Map boundaries that never overlap and follow the boundary roads.
+	 *
+	 * The town is laid out as a grid of ~20 m squares. Every walkable house
+	 * claims its square for its map, then all maps grow outward at the same
+	 * pace, one square at a time, until they meet another map or reach about
+	 * 240 m from the nearest house. Squares a don't-walk road runs through can
+	 * be claimed but not crossed - so where two maps sit either side of a
+	 * main road, the edge between them is the road itself. The claimed
+	 * squares are then traced into outlines, simplified and smoothed.
+	 *
+	 * Returns per group index: rings (list of [lng,lat] rings - the outer edge
+	 * plus any holes or detached parts), a tint (neighbouring maps differ) and
+	 * a label point inside the map.
+	 */
+	private static function jigsaw( $groups, $units, $houses, $ways ) {
+		$seeds = array();
+		$minx = INF; $maxx = -INF; $miny = INF; $maxy = -INF;
+		foreach ( $groups as $gi => $g ) {
+			foreach ( $g as $ui ) {
+				if ( $units[ $ui ]['major'] ) { continue; } // don't-walk houses don't shape the maps
+				foreach ( $units[ $ui ]['houses'] as $hi ) {
+					$x = (float) $houses[ $hi ]['lng'];
+					$y = (float) $houses[ $hi ]['lat'];
+					$seeds[] = array( $x, $y, $gi );
+					$minx = min( $minx, $x ); $maxx = max( $maxx, $x ); $miny = min( $miny, $y ); $maxy = max( $maxy, $y );
+				}
+			}
+		}
+		if ( ! $seeds ) {
+			return array( 'rings' => array(), 'tint' => array(), 'label' => array() );
+		}
+		$cell = 20; // metres
+		$dy   = $cell / 110540;
+		$dx   = $cell / self::m_per_deg_lng( ( $miny + $maxy ) / 2 );
+		$reach = 12; // squares: ~240 m
+		$x0 = $minx - ( $reach + 2 ) * $dx;
+		$y0 = $miny - ( $reach + 2 ) * $dy;
+		$W  = (int) ceil( ( $maxx - $x0 ) / $dx ) + $reach + 3;
+		$H  = (int) ceil( ( $maxy - $y0 ) / $dy ) + $reach + 3;
+		$N  = $W * $H;
+
+		// Don't-walk roads become walls.
+		$wall = new SplFixedArray( $N );
+		foreach ( $ways as $w ) {
+			if ( ! $w['major'] || $w['sidewalk'] ) { continue; }
+			for ( $k = 1, $n = count( $w['pts'] ); $k < $n; $k++ ) {
+				$a = $w['pts'][ $k - 1 ];
+				$b = $w['pts'][ $k ];
+				$len   = sqrt( pow( ( $b[0] - $a[0] ) / $dx, 2 ) + pow( ( $b[1] - $a[1] ) / $dy, 2 ) );
+				$steps = max( 1, (int) ceil( $len * 2 ) );
+				for ( $t = 0; $t <= $steps; $t++ ) {
+					$cx = (int) floor( ( $a[0] + ( $b[0] - $a[0] ) * $t / $steps - $x0 ) / $dx );
+					$cy = (int) floor( ( $a[1] + ( $b[1] - $a[1] ) * $t / $steps - $y0 ) / $dy );
+					if ( $cx >= 0 && $cy >= 0 && $cx < $W && $cy < $H ) { $wall[ $cy * $W + $cx ] = true; }
+				}
+			}
+		}
+
+		// Grow every map outward together.
+		$own  = new SplFixedArray( $N );
+		$dist = new SplFixedArray( $N );
+		$q = array();
+		foreach ( $seeds as $sd ) {
+			$c = (int) floor( ( $sd[1] - $y0 ) / $dy ) * $W + (int) floor( ( $sd[0] - $x0 ) / $dx );
+			if ( $own[ $c ] === null ) { $own[ $c ] = $sd[2]; $dist[ $c ] = 0; $q[] = $c; }
+		}
+		for ( $h = 0; $h < count( $q ); $h++ ) {
+			$c = $q[ $h ];
+			if ( $dist[ $c ] >= $reach ) { continue; }
+			if ( $wall[ $c ] && $dist[ $c ] > 0 ) { continue; } // claimed, but not crossed
+			$cx = $c % $W;
+			$nb = array();
+			if ( $cx > 0 ) { $nb[] = $c - 1; }
+			if ( $cx < $W - 1 ) { $nb[] = $c + 1; }
+			if ( $c >= $W ) { $nb[] = $c - $W; }
+			if ( $c < $N - $W ) { $nb[] = $c + $W; }
+			foreach ( $nb as $n2 ) {
+				if ( $own[ $n2 ] !== null ) { continue; }
+				$own[ $n2 ] = $own[ $c ];
+				$dist[ $n2 ] = $dist[ $c ] + 1;
+				$q[] = $n2;
+			}
+		}
+		unset( $q, $dist, $wall );
+
+		// Trace each map's edge: every side of a square whose neighbour is
+		// another map (or nobody), walked with the map on the left.
+		$edges = array(); // gi => [ startVertex => [endVertex, ...] ]
+		$adj   = array();
+		$VW    = $W + 1;
+		$sum   = array();
+		$v     = function( $x, $y ) use ( $VW ) { return $y * $VW + $x; };
+		for ( $c = 0; $c < $N; $c++ ) {
+			$m = $own[ $c ];
+			if ( $m === null ) { continue; }
+			$cx = $c % $W;
+			$cy = intdiv( $c, $W );
+			$sum[ $m ][0] = ( $sum[ $m ][0] ?? 0 ) + $cx;
+			$sum[ $m ][1] = ( $sum[ $m ][1] ?? 0 ) + $cy;
+			$sum[ $m ][2] = ( $sum[ $m ][2] ?? 0 ) + 1;
+			$o = $cy > 0 ? $own[ $c - $W ] : null;          // below (south)
+			if ( $o !== $m ) { $edges[ $m ][ $v( $cx, $cy ) ][] = $v( $cx + 1, $cy ); if ( $o !== null ) { $adj[ $m ][ $o ] = true; } }
+			$o = $cx < $W - 1 ? $own[ $c + 1 ] : null;      // east
+			if ( $o !== $m ) { $edges[ $m ][ $v( $cx + 1, $cy ) ][] = $v( $cx + 1, $cy + 1 ); if ( $o !== null ) { $adj[ $m ][ $o ] = true; } }
+			$o = $cy < $H - 1 ? $own[ $c + $W ] : null;     // north
+			if ( $o !== $m ) { $edges[ $m ][ $v( $cx + 1, $cy + 1 ) ][] = $v( $cx, $cy + 1 ); if ( $o !== null ) { $adj[ $m ][ $o ] = true; } }
+			$o = $cx > 0 ? $own[ $c - 1 ] : null;           // west
+			if ( $o !== $m ) { $edges[ $m ][ $v( $cx, $cy + 1 ) ][] = $v( $cx, $cy ); if ( $o !== null ) { $adj[ $m ][ $o ] = true; } }
+		}
+
+		$rings = array();
+		foreach ( $edges as $m => $E ) {
+			$out = array();
+			foreach ( array_keys( $E ) as $start ) {
+				while ( ! empty( $E[ $start ] ) ) {
+					$ring = array();
+					$cur  = $start;
+					$guard = 0;
+					do {
+						$ring[] = $cur;
+						$next = array_pop( $E[ $cur ] );
+						if ( empty( $E[ $cur ] ) ) { unset( $E[ $cur ] ); }
+						$cur = $next;
+					} while ( $cur !== $start && isset( $E[ $cur ] ) && ++$guard < 200000 );
+					if ( count( $ring ) < 8 ) { continue; } // specks
+					$pts = array();
+					foreach ( $ring as $vv ) { $pts[] = array( $vv % $VW, intdiv( $vv, $VW ) ); }
+					// Drop tiny holes and islands (under ~6 squares).
+					$area = 0;
+					for ( $i = 0, $n = count( $pts ), $j = $n - 1; $i < $n; $j = $i++ ) { $area += ( $pts[ $j ][0] * $pts[ $i ][1] - $pts[ $i ][0] * $pts[ $j ][1] ); }
+					if ( abs( $area ) / 2 < 6 ) { continue; }
+					$pts = self::chaikin( self::simplify( $pts, 0.9 ) );
+					$ll  = array();
+					foreach ( $pts as $pp ) { $ll[] = array( round( $x0 + $pp[0] * $dx, 6 ), round( $y0 + $pp[1] * $dy, 6 ) ); }
+					$out[] = $ll;
+				}
+			}
+			$rings[ $m ] = $out;
+		}
+
+		// Label: the map's own square nearest the middle of its squares.
+		$label = array();
+		foreach ( $sum as $m => $sm ) {
+			$mx = $sm[0] / $sm[2];
+			$my = $sm[1] / $sm[2];
+			$best = null; $bd = INF;
+			$r = 0;
+			while ( $best === null && $r < 200 ) {
+				for ( $yy = (int) $my - $r; $yy <= (int) $my + $r; $yy++ ) {
+					for ( $xx = (int) $mx - $r; $xx <= (int) $mx + $r; $xx++ ) {
+						if ( $xx < 0 || $yy < 0 || $xx >= $W || $yy >= $H || $own[ $yy * $W + $xx ] !== $m ) { continue; }
+						$d = ( $xx - $mx ) * ( $xx - $mx ) + ( $yy - $my ) * ( $yy - $my );
+						if ( $d < $bd ) { $bd = $d; $best = array( $xx, $yy ); }
+					}
+				}
+				$r += 3;
+			}
+			if ( $best ) { $label[ $m ] = array( round( $x0 + ( $best[0] + 0.5 ) * $dx, 6 ), round( $y0 + ( $best[1] + 0.5 ) * $dy, 6 ) ); }
+		}
+
+		// Tints: neighbouring maps never share one.
+		$tint = array();
+		$keys = array_keys( $groups );
+		usort( $keys, function( $a, $b ) use ( $adj ) { return count( $adj[ $b ] ?? array() ) <=> count( $adj[ $a ] ?? array() ); } );
+		foreach ( $keys as $m ) {
+			$used = array();
+			foreach ( array_keys( $adj[ $m ] ?? array() ) as $o ) { if ( isset( $tint[ $o ] ) ) { $used[ $tint[ $o ] ] = true; } }
+			for ( $c = 0; isset( $used[ $c ] ); $c++ ) {}
+			$tint[ $m ] = $c;
+		}
+
+		return array( 'rings' => $rings, 'tint' => $tint, 'label' => $label );
+	}
+
+	/** Douglas-Peucker on a closed ring of grid points. */
+	private static function simplify( $pts, $tol ) {
+		$n = count( $pts );
+		if ( $n < 5 ) { return $pts; }
+		$keep = array_fill( 0, $n, false );
+		$keep[0] = true;
+		$far = 0; $fd = -1;
+		for ( $i = 1; $i < $n; $i++ ) {
+			$d = pow( $pts[ $i ][0] - $pts[0][0], 2 ) + pow( $pts[ $i ][1] - $pts[0][1], 2 );
+			if ( $d > $fd ) { $fd = $d; $far = $i; }
+		}
+		$keep[ $far ] = true;
+		$stack = array( array( 0, $far ), array( $far, $n ) );
+		while ( $stack ) {
+			list( $a, $b ) = array_pop( $stack );
+			$B = $pts[ $b % $n ];
+			$A = $pts[ $a ];
+			$best = -1; $bi = -1;
+			$len = sqrt( pow( $B[0] - $A[0], 2 ) + pow( $B[1] - $A[1], 2 ) ) ?: 1e-9;
+			for ( $i = $a + 1; $i < $b; $i++ ) {
+				$d = abs( ( $B[0] - $A[0] ) * ( $A[1] - $pts[ $i ][1] ) - ( $A[0] - $pts[ $i ][0] ) * ( $B[1] - $A[1] ) ) / $len;
+				if ( $d > $best ) { $best = $d; $bi = $i; }
+			}
+			if ( $best > $tol ) {
+				$keep[ $bi ] = true;
+				$stack[] = array( $a, $bi );
+				$stack[] = array( $bi, $b );
+			}
+		}
+		$out = array();
+		foreach ( $pts as $i => $p ) { if ( $keep[ $i ] ) { $out[] = $p; } }
+		return $out;
+	}
+
+	/** One round of corner-cutting so the outline reads as a drawn line, not stairs. */
+	private static function chaikin( $pts ) {
+		$n = count( $pts );
+		if ( $n < 4 ) { return $pts; }
+		$out = array();
+		for ( $i = 0; $i < $n; $i++ ) {
+			$a = $pts[ $i ];
+			$b = $pts[ ( $i + 1 ) % $n ];
+			$out[] = array( 0.75 * $a[0] + 0.25 * $b[0], 0.75 * $a[1] + 0.25 * $b[1] );
+			$out[] = array( 0.25 * $a[0] + 0.75 * $b[0], 0.25 * $a[1] + 0.75 * $b[1] );
+		}
+		return $out;
 	}
 
 	/** Push a hull out by roughly $m metres so houses on the edge sit inside it. */
@@ -570,6 +794,9 @@ class Subsales_Routes {
 			return $ra === $rb ? $stats[ $a ][1] <=> $stats[ $b ][1] : $ra <=> $rb;
 		} );
 
+		// --- boundaries: maps fit together like puzzle pieces ------------------
+		$jig = self::jigsaw( $groups, $units, $houses, $ways );
+
 		// --- write -----------------------------------------------------------
 		$wpdb->query( $wpdb->prepare( 'DELETE FROM ' . self::t( 'maps' ) . ' WHERE plan_id = %d', $plan_id ) );
 		$wpdb->query( $wpdb->prepare( 'DELETE FROM ' . self::t( 'pieces' ) . ' WHERE plan_id = %d', $plan_id ) );
@@ -586,8 +813,9 @@ class Subsales_Routes {
 			}
 			$wpdb->insert( self::t( 'maps' ), array(
 				'plan_id' => $plan_id, 'number' => $num,
-				'outline' => wp_json_encode( self::pad( self::hull( $pts ), 25 ) ),
-				'lat' => $stats[ $gi ][2], 'lng' => $stats[ $gi ][1],
+				'outline' => wp_json_encode( ! empty( $jig['rings'][ $gi ] ) ? $jig['rings'][ $gi ] : array( self::pad( self::hull( $pts ), 25 ) ) ),
+				'tint' => $jig['tint'][ $gi ] ?? 0,
+				'lat' => $jig['label'][ $gi ][1] ?? $stats[ $gi ][2], 'lng' => $jig['label'][ $gi ][0] ?? $stats[ $gi ][1],
 			) );
 			$map_id = (int) $wpdb->insert_id;
 
@@ -764,6 +992,12 @@ class Subsales_Routes {
 		return $out;
 	}
 
+	/** Outlines are stored as a list of rings; older plans hold one bare ring. */
+	private static function rings_of( $o ) {
+		if ( ! is_array( $o ) || ! $o ) { return array(); }
+		return is_numeric( $o[0][0] ?? null ) ? array( $o ) : $o;
+	}
+
 	/** Latest mark per piece. */
 	private static function piece_marks( $plan_id, $piece_ids = null ) {
 		global $wpdb;
@@ -799,7 +1033,8 @@ class Subsales_Routes {
 		$maps   = array();
 		foreach ( $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM ' . self::t( 'maps' ) . ' WHERE plan_id = %d' . ( $map_ids ? ' AND id IN (' . implode( ',', array_map( 'intval', $map_ids ) ) . ')' : '' ) . ' ORDER BY number', $plan_id ), ARRAY_A ) as $m ) {
 			$maps[ intval( $m['id'] ) ] = array( 'id' => intval( $m['id'] ), 'number' => intval( $m['number'] ),
-				'outline' => json_decode( $m['outline'], true ), 'lat' => (float) $m['lat'], 'lng' => (float) $m['lng'],
+				'outline' => self::rings_of( json_decode( $m['outline'], true ) ), 'tint' => intval( $m['tint'] ?? 0 ),
+				'lat' => (float) $m['lat'], 'lng' => (float) $m['lng'],
 				'walk' => 0, 'left' => 0, 'streets' => 0, 'houses' => 0 );
 		}
 		foreach ( $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM ' . self::t( 'pieces' ) . ' WHERE plan_id = %d' . $where, $plan_id ), ARRAY_A ) as $p ) {

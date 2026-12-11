@@ -78,12 +78,20 @@
 			maxZoom: 19, attribution: '&copy; OpenStreetMap contributors', className: print ? 'bw-tiles' : 'soft-tiles', crossOrigin: true
 		}).addTo(map);
 		var b = L.latLngBounds([]);
+		var own = [];
+		day.maps.forEach(function (mp) { (mp.outline || []).forEach(function (r) { own.push(r.map(ll)); }); });
+		// Everything that is not this team's area is greyed out.
+		if (own.length) {
+			L.polygon([[[-89, -179], [-89, 179], [89, 179], [89, -179]]].concat(own), {
+				stroke: false, fillColor: print ? '#000' : '#334155', fillOpacity: print ? 0.28 : 0.38, fillRule: 'evenodd', interactive: false
+			}).addTo(map);
+		}
 		day.maps.forEach(function (mp) {
-			var pts = (mp.outline || []).map(ll);
-			if (pts.length < 3) { return; }
-			pts.forEach(function (p) { b.extend(p); });
+			var rings = (mp.outline || []).map(function (r) { return r.map(ll); });
+			if (!rings.length) { return; }
+			rings.forEach(function (r) { r.forEach(function (p) { b.extend(p); }); });
 			// The area to stay inside: a heavy outline, as on the paper maps.
-			L.polygon(pts, { color: '#000', weight: print ? 4 : 3, fill: false, interactive: false }).addTo(map);
+			L.polygon(rings, { color: '#000', weight: print ? 4 : 3, fill: false, interactive: false }).addTo(map);
 			L.marker([mp.lat, mp.lng], { interactive: false, icon: L.divIcon({ className: 'mapno', html: '<span>' + mp.number + '</span>', iconSize: [34, 34], iconAnchor: [17, 17] }) }).addTo(map);
 		});
 		day.pieces.forEach(function (p) {
@@ -236,7 +244,7 @@
 				'<div id="smap" class="smap"></div>' +
 				'<div class="key"><span><i class="kk walk"></i>Walk today</span><span><i class="kk done"></i>Already done</span>' +
 					'<span><i class="kk part"></i>Part done</span><span><i class="kk ns"></i>No-sale — skip</span><span><i class="kk major"></i>Main road — don\'t walk</span>' +
-					'<span><i class="kk out"></i>Stay inside</span></div>' +
+					'<span><i class="kk out"></i>Stay inside</span><span><i class="kk grey"></i>Not your map</span></div>' +
 				'<h2>Streets — ' + walk.length + ' to walk, about ' + houses + ' houses. Tick when done.</h2>' +
 				'<table class="cl"><thead><tr><th class="ck">Done</th><th>Street</th><th>Nos.</th><th>Houses</th><th>Notes / where you stopped</th></tr></thead><tbody>' +
 				ps.map(function (p) {

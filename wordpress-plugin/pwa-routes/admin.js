@@ -35,6 +35,10 @@
 
 	// One look per street state. Dash patterns carry the meaning, so the
 	// screen agrees with the black-and-white sheet.
+	// Neighbouring maps never share a tint, so ownership reads at a glance.
+	var TINTS = ['#2563eb', '#16a34a', '#d97706', '#9333ea', '#db2777', '#0891b2', '#65a30d', '#dc2626'];
+	function ringsLL(m) { return (m.outline || []).map(function (r) { return r.map(function (p) { return [p[1], p[0]]; }); }); }
+
 	function styleFor(p, inSel) {
 		if (p.major) { return { color: '#5b5b66', weight: 2, opacity: 0.55, dashArray: '1 5' }; }
 		if (p.walk <= 0 && p.blocked > 0) { return { color: '#b3261e', weight: 4, opacity: 0.85, dashArray: '2 7' }; }
@@ -48,11 +52,14 @@
 		gOutlines.clearLayers(); gStreets.clearLayers(); gLabels.clearLayers(); gRules.clearLayers();
 		if (!S.data) { return; }
 		S.data.maps.forEach(function (m) {
-			if (!m.outline || m.outline.length < 3) { return; }
+			var rings = ringsLL(m);
+			if (!rings.length) { return; }
 			var on = S.sel === m.id;
-			var poly = L.polygon(m.outline.map(function (p) { return [p[1], p[0]]; }), {
-				color: '#111827', weight: on ? 3.5 : 1.5, opacity: on ? 1 : 0.6,
-				fillColor: on ? '#2563eb' : (m.left <= 0 ? '#9ca3af' : '#f59e0b'), fillOpacity: on ? 0.08 : (m.left <= 0 ? 0.18 : 0.05)
+			var dim = S.sel && !on;
+			var poly = L.polygon(rings, {
+				color: '#111827', weight: on ? 3.5 : 1.2, opacity: on ? 1 : (dim ? 0.35 : 0.7),
+				fillColor: m.left <= 0 ? '#9ca3af' : TINTS[(m.tint || 0) % TINTS.length],
+				fillOpacity: on ? 0.22 : (dim ? 0.05 : (m.left <= 0 ? 0.25 : 0.14)), fillRule: 'evenodd'
 			}).addTo(gOutlines);
 			poly.on('click', function () { selectMap(m.id); });
 			var lbl = L.marker([m.lat, m.lng], {
@@ -100,7 +107,7 @@
 			draw(); renderAll();
 			if (!S.fitted && S.data.maps.length) {
 				var b = L.latLngBounds([]);
-				S.data.maps.forEach(function (m) { (m.outline || []).forEach(function (p) { b.extend([p[1], p[0]]); }); });
+				S.data.maps.forEach(function (m) { ringsLL(m).forEach(function (r) { r.forEach(function (p) { b.extend(p); }); }); });
 				map.fitBounds(b, { padding: [20, 20] }); S.fitted = true;
 			}
 		}).catch(fail);
@@ -190,7 +197,7 @@
 		S.sel = id; S.selPiece = null;
 		draw(); renderMaps();
 		var m = S.data.maps.filter(function (x) { return x.id === id; })[0];
-		if (zoom && m && m.outline) { map.fitBounds(m.outline.map(function (p) { return [p[1], p[0]]; }), { padding: [30, 30] }); }
+		if (zoom && m && m.outline && m.outline.length) { map.fitBounds([].concat.apply([], ringsLL(m)), { padding: [30, 30] }); }
 		showMapDetail(m);
 	}
 
