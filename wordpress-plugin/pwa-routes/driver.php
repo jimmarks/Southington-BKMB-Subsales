@@ -12,7 +12,10 @@ $base  = SUBSALES_PLUGIN_URL . 'pwa-routes/';
 $v     = SUBSALES_VERSION . '-' . filemtime( SUBSALES_PLUGIN_PATH . 'pwa-routes/driver.js' );
 $sheet = ! empty( $_GET['sheet'] );
 header( 'X-Robots-Tag: noindex, nofollow' );
-header( 'Referrer-Policy: no-referrer' );
+// OpenStreetMap refuses map tiles to browsers that send no Referer ("Access
+// blocked"), so send our origin - never the path, and the preview token
+// lives in the #hash, which is never sent at all.
+header( 'Referrer-Policy: strict-origin-when-cross-origin' );
 ?><!DOCTYPE html>
 <html lang="en">
 <head>
