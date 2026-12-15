@@ -272,7 +272,7 @@
 			};
 		});
 		function addRule(body) {
-			body.reason = $('#ssr-reason').value; body.scope = $('#ssr-scope').value; body.name = p.name;
+			body.reason = $('#ssr-reason').value; body.scope = $('#ssr-scope').value; body.name = p.name; body.piece_id = p.id;
 			api('nosale', { method: 'POST', body: body }).then(function () { toast('No-sale saved.'); return refresh(); })
 				.then(function () { showPiece(p.id); }).catch(fail);
 		}
@@ -364,8 +364,17 @@
 			L.polygon(pts, { color: '#111', weight: 4, dashArray: '8 6', fill: false }).addTo(gFocus);
 			pts.forEach(function (p) { b.extend(p); });
 		} else if (S.data) {
+			var near = r.near ? JSON.parse(r.near) : null;
+			var close = function (p) {
+				if (!near) { return true; }
+				return (p.lines || []).some(function (ln) { return ln.some(function (q) {
+					return near.some(function (nl) { return nl.some(function (n) {
+						return Math.abs(n[0] - q[0]) * 83000 < 200 && Math.abs(n[1] - q[1]) * 111000 < 200;
+					}); });
+				}); });
+			};
 			S.data.pieces.forEach(function (p) {
-				if (p.key !== r.street_key) { return; }
+				if (p.key !== r.street_key || !close(p)) { return; }
 				(p.lines || []).forEach(function (ln) {
 					var ll = ln.map(function (q) { return [q[1], q[0]]; });
 					L.polyline(ll, { color: '#facc15', weight: 14, opacity: 0.55 }).addTo(gFocus);

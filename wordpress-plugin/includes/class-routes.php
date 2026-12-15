@@ -25,7 +25,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Subsales_Routes {
 
 	const FLAG            = 'subsales_routes_prototype';
-	const DB_VERSION      = '0.1.3';
+	const DB_VERSION      = '0.1.4';
 	const TARGET_OPTION   = 'subsales_routes_target';
 	const PER_KID_OPTION  = 'subsales_routes_per_kid';
 	const DEFAULT_TARGET  = 450; // median houses per team-day, 2026 season order GPS
@@ -177,6 +177,7 @@ class Subsales_Routes {
 			to_no int(11) DEFAULT NULL,
 			address_id bigint(20) unsigned DEFAULT NULL,
 			area longtext,
+			near longtext,
 			reason varchar(20) NOT NULL DEFAULT 'no_solicit',
 			scope varchar(10) NOT NULL DEFAULT 'permanent',
 			season_id mediumint(9) DEFAULT NULL,
@@ -946,24 +947,70 @@ class Subsales_Routes {
 	 */
 	private static function suggest_private_roads( $roads, $ways ) {
 		global $wpdb;
-		$t     = self::t( 'nosale' );
-		$names = array();
+		$t    = self::t( 'nosale' );
+		$priv = array();
 		foreach ( $ways as $w ) {
 			if ( $w['key'] !== '' && in_array( $w['access'], array( 'private', 'no' ), true ) ) {
-				$names[ $w['key'] ] = $w['name'];
+				$priv[ $w['key'] ]['name']   = $w['name'];
+				$priv[ $w['key'] ]['near'][] = $w['pts'];
 			}
 		}
-		foreach ( $names as $key => $name ) {
-			$exists = $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$t} WHERE kind = 'street' AND street_key = %s", $key ) );
-			if ( $exists ) { continue; }
+		foreach ( $priv as $key => $p ) {
+			$near   = wp_json_encode( $p['near'] );
+			$exists = $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$t} WHERE source = 'osm' AND street_key = %s", $key ) );
+			if ( $exists ) {
+				$wpdb->update( $t, array( 'near' => $near ), array( 'id' => $exists ) ); // pin older rows to the private stretch
+				continue;
+			}
 			$has_houses = $wpdb->get_var( $wpdb->prepare( 'SELECT 1 FROM ' . self::t( 'pieces' ) . ' WHERE street_key = %s LIMIT 1', $key ) );
 			if ( ! $has_houses ) { continue; }
 			$wpdb->insert( $t, array(
-				'kind' => 'street', 'street_key' => $key, 'name' => $name, 'reason' => 'private',
+				'kind' => 'street', 'street_key' => $key, 'name' => $p['name'], 'near' => $near, 'reason' => 'private',
 				'source' => 'osm', 'status' => 'suggested', 'note' => 'OpenStreetMap marks this road private.',
 				'created_by' => 'OpenStreetMap',
 			) );
 		}
+	}
+
+	/** Re-pin OpenStreetMap suggestions to their private stretch, from the road data. */
+	public static function backfill_osm_near() {
+		$roads = self::load_roads();
+		if ( is_wp_error( $roads ) ) {
+			return $roads;
+		}
+		$ways = array();
+		foreach ( $roads['ways'] as $w ) {
+			$ways[] = array( 'key' => self::street_key( $w['name'] ), 'name' => $w['name'], 'access' => $w['access'], 'pts' => $w['pts'] );
+		}
+		self::suggest_private_roads( $roads, $ways );
+		return true;
+	}
+
+	/**
+	 * Is this house on the stretch a street rule means? A rule with no line
+	 * covers every street of that name; one with a line ("near") only houses
+	 * within ~150 m of it - so closing the private Eastview Road (a park)
+	 * leaves the public one, 5 km away, open.
+	 */
+	private static function near_rule( $rule, $lng, $lat ) {
+		if ( empty( $rule['near'] ) ) {
+			return true;
+		}
+		static $cache = array();
+		if ( ! isset( $cache[ $rule['id'] ] ) ) {
+			$cache[ $rule['id'] ] = json_decode( $rule['near'], true ) ?: array();
+		}
+		foreach ( $cache[ $rule['id'] ] as $line ) {
+			for ( $i = 1, $n = count( $line ); $i < $n; $i++ ) {
+				if ( self::seg_dist( $lng, $lat, $line[ $i - 1 ][0], $line[ $i - 1 ][1], $line[ $i ][0], $line[ $i ][1] ) < 150 ) {
+					return true;
+				}
+			}
+			if ( 1 === count( $line ) && self::seg_dist( $lng, $lat, $line[0][0], $line[0][1], $line[0][0], $line[0][1] ) < 150 ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	// ------------------------------------------------------------------
@@ -1013,8 +1060,8 @@ class Subsales_Routes {
 			$hit = null;
 			foreach ( $rules as $r ) {
 				if ( $r['kind'] === 'house' && intval( $r['address_id'] ) === intval( $h['address_id'] ) ) { $hit = $r; break; }
-				if ( $r['kind'] === 'street' && $r['street_key'] === $h['street_key'] ) { $hit = $r; break; }
-				if ( $r['kind'] === 'range' && $r['street_key'] === $h['street_key'] && $n >= intval( $r['from_no'] ) && $n <= intval( $r['to_no'] ) ) { $hit = $r; break; }
+				if ( $r['kind'] === 'street' && $r['street_key'] === $h['street_key'] && self::near_rule( $r, (float) $h['lng'], (float) $h['lat'] ) ) { $hit = $r; break; }
+				if ( $r['kind'] === 'range' && $r['street_key'] === $h['street_key'] && $n >= intval( $r['from_no'] ) && $n <= intval( $r['to_no'] ) && self::near_rule( $r, (float) $h['lng'], (float) $h['lat'] ) ) { $hit = $r; break; }
 			}
 			if ( ! $hit ) {
 				foreach ( $areas as $a ) {
@@ -1315,6 +1362,11 @@ class Subsales_Routes {
 			'note' => mb_substr( sanitize_text_field( $row['note'] ?? '' ), 0, 255 ), 'created_by' => $who,
 		);
 		if ( in_array( $kind, array( 'street', 'range' ), true ) ) {
+			if ( ! empty( $row['piece_id'] ) ) {
+				global $wpdb;
+				$geom = $wpdb->get_var( $wpdb->prepare( 'SELECT geom FROM ' . self::t( 'pieces' ) . ' WHERE id = %d', intval( $row['piece_id'] ) ) );
+				if ( $geom && '[]' !== $geom ) { $data['near'] = $geom; }
+			}
 			$data['name']       = sanitize_text_field( $row['name'] ?? '' );
 			$data['street_key'] = self::street_key( $data['name'] );
 			if ( $data['street_key'] === '' ) {
@@ -1935,7 +1987,7 @@ class Subsales_Routes {
 		if ( ! self::driver_owns_piece( $who, intval( $r->get_param( 'piece_id' ) ), $ctx ) ) {
 			return new WP_Error( 'not_yours', 'That street is not on your team\'s map today.', array( 'status' => 403 ) );
 		}
-		$res = self::add_nosale( array( 'kind' => 'street', 'name' => $ctx['piece']['name'], 'reason' => (string) $r->get_param( 'reason' ),
+		$res = self::add_nosale( array( 'kind' => 'street', 'name' => $ctx['piece']['name'], 'piece_id' => $ctx['piece']['id'], 'reason' => (string) $r->get_param( 'reason' ),
 			'note' => (string) $r->get_param( 'note' ) ), self::driver_name( $who ), 'driver' );
 		return is_wp_error( $res ) ? $res : rest_ensure_response( array( 'success' => true ) );
 	}
