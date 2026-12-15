@@ -28,6 +28,12 @@ $base = SUBSALES_PLUGIN_URL . 'pwa-routes/';
 			<input type="search" id="ssr-street" list="ssr-streets" placeholder="Find a street…" autocomplete="off">
 			<datalist id="ssr-streets"></datalist>
 			<button type="submit" class="button">Find</button>
+			<select id="ssr-past" aria-label="Show houses that bought in a season" title="Show every house that bought in that season, as a dot">
+				<option value="">Past sales: off</option>
+				<?php global $wpdb; foreach ( $wpdb->get_results( "SELECT id, label FROM {$wpdb->prefix}ss_seasons ORDER BY id DESC", ARRAY_A ) as $sea ) : ?>
+					<option value="<?php echo esc_attr( $sea['id'] ); ?>">Sales <?php echo esc_html( $sea['label'] ); ?></option>
+				<?php endforeach; ?>
+			</select>
 		</form>
 		<aside class="ssr-side">
 			<nav class="ssr-tabs" role="tablist">

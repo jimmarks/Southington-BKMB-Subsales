@@ -138,6 +138,19 @@
 		S.data.pieces.forEach(function (p) { names[p.name] = true; });
 		$('#ssr-streets').innerHTML = Object.keys(names).sort().map(function (n) { return '<option value="' + esc(n) + '"></option>'; }).join('');
 	}
+	// Every house that bought in a past season, as green dots (bigger = bought more than once).
+	var gPast = L.layerGroup().addTo(map);
+	$('#ssr-past').onchange = function () {
+		gPast.clearLayers();
+		if (!this.value) { return; }
+		api('past-sales?season_id=' + this.value).then(function (r) {
+			r.points.forEach(function (p) {
+				L.circleMarker([p[0], p[1]], { radius: p[2] > 1 ? 5 : 3.5, color: '#14532d', weight: 1, fillColor: '#22c55e', fillOpacity: 0.85, interactive: false }).addTo(gPast);
+			});
+			toast(r.points.length + ' houses bought' + (r.not_placed ? ' (' + r.not_placed + ' orders had an address that couldn\'t be placed)' : '') + '.');
+		}).catch(fail);
+	};
+
 	$('#ssr-search').onsubmit = function (e) {
 		e.preventDefault();
 		var q = $('#ssr-street').value.trim().toLowerCase();

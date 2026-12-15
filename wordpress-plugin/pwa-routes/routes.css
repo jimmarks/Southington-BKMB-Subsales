@@ -9,6 +9,7 @@
 .ssr-col { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
 .ssr-search { display: flex; gap: 6px; margin: 0; }
 .ssr-search input { flex: 1; min-width: 0; }
+.ssr-search select { max-width: 170px; }
 .ssr-side { flex: 1; position: relative; display: flex; flex-direction: column; min-height: 0; background: #fff; border: 1px solid #c3c4c7; border-radius: 4px; overflow: hidden; }
 .ssr-tabs { display: flex; border-bottom: 1px solid #c3c4c7; flex: none; }
 .ssr-tabs button { flex: 1; background: none; border: 0; border-bottom: 3px solid transparent; padding: 10px 6px; cursor: pointer; font-size: 13px; font-weight: 600; color: var(--mute); }

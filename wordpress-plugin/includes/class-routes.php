@@ -1627,6 +1627,9 @@ class Subsales_Routes {
 			array( 'methods' => 'GET', 'callback' => array( __CLASS__, 'rest_handout' ), 'permission_callback' => $admin ),
 			array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'rest_handout_save' ), 'permission_callback' => $admin ),
 		) );
+		register_rest_route( $ns, '/routes/past-sales', array(
+			'methods' => 'GET', 'callback' => array( __CLASS__, 'rest_past_sales' ), 'permission_callback' => $admin,
+		) );
 		register_rest_route( $ns, '/routes/plans/(?P<id>\d+)/actual', array(
 			'methods' => 'GET', 'callback' => array( __CLASS__, 'rest_actual' ), 'permission_callback' => $admin,
 		) );
@@ -1743,6 +1746,31 @@ class Subsales_Routes {
 	 * Where teams really sold on a day: order GPS points by team. Admin only,
 	 * no addresses or names - it is there to compare the drafted maps against.
 	 */
+	/**
+	 * Every house that bought in a season, as dots - from the address typed on
+	 * the order (matched in the town list), so a dot is the customer's house,
+	 * not where the seller stood. Admin only; no names or addresses sent.
+	 */
+	public static function rest_past_sales( $r ) {
+		global $wpdb;
+		$season = intval( $r->get_param( 'season_id' ) );
+		$rows   = $wpdb->get_results( $wpdb->prepare(
+			"SELECT address, order_data FROM {$wpdb->prefix}ss_orders WHERE deleted = 0 AND season_id = %d", $season ), ARRAY_A );
+		$pts = array();
+		$seen = array();
+		$missed = 0;
+		foreach ( $rows as $o ) {
+			$res = Subsales_Address_Helper::resolve_delivery_point( $o );
+			if ( 'donation' === $res['source'] ) { continue; }
+			if ( null === $res['lat'] ) { $missed++; continue; }
+			$k = round( $res['lat'], 5 ) . ',' . round( $res['lng'], 5 );
+			if ( isset( $seen[ $k ] ) ) { $pts[ $seen[ $k ] ][2]++; continue; }
+			$seen[ $k ] = count( $pts );
+			$pts[] = array( round( $res['lat'], 5 ), round( $res['lng'], 5 ), 1 );
+		}
+		return rest_ensure_response( array( 'points' => $pts, 'orders' => count( $rows ), 'not_placed' => $missed ) );
+	}
+
 	public static function rest_actual( $r ) {
 		global $wpdb;
 		$cid  = intval( $r->get_param( 'campaign_id' ) );
