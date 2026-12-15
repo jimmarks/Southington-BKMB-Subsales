@@ -989,7 +989,7 @@ class Subsales_Routes {
 	/**
 	 * Is this house on the stretch a street rule means? A rule with no line
 	 * covers every street of that name; one with a line ("near") only houses
-	 * within ~150 m of it - so closing the private Eastview Road (a park)
+	 * within ~400 m of it (parcel points can sit back from the road) - so closing the private Eastview Road (a park)
 	 * leaves the public one, 5 km away, open.
 	 */
 	private static function near_rule( $rule, $lng, $lat ) {
@@ -1002,11 +1002,11 @@ class Subsales_Routes {
 		}
 		foreach ( $cache[ $rule['id'] ] as $line ) {
 			for ( $i = 1, $n = count( $line ); $i < $n; $i++ ) {
-				if ( self::seg_dist( $lng, $lat, $line[ $i - 1 ][0], $line[ $i - 1 ][1], $line[ $i ][0], $line[ $i ][1] ) < 150 ) {
+				if ( self::seg_dist( $lng, $lat, $line[ $i - 1 ][0], $line[ $i - 1 ][1], $line[ $i ][0], $line[ $i ][1] ) < 400 ) {
 					return true;
 				}
 			}
-			if ( 1 === count( $line ) && self::seg_dist( $lng, $lat, $line[0][0], $line[0][1], $line[0][0], $line[0][1] ) < 150 ) {
+			if ( 1 === count( $line ) && self::seg_dist( $lng, $lat, $line[0][0], $line[0][1], $line[0][0], $line[0][1] ) < 400 ) {
 				return true;
 			}
 		}

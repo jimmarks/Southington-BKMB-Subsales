@@ -42,6 +42,8 @@
 	function styleFor(p, inSel) {
 		if (p.major) { return { color: '#5b5b66', weight: 2, opacity: 0.55, dashArray: '1 5' }; }
 		if (p.walk <= 0 && p.blocked > 0) { return { color: '#b3261e', weight: 4, opacity: 0.85, dashArray: '2 7' }; }
+		// Some houses closed, some not (a number range, or a closed house).
+		if (p.blocked > 0) { return { color: '#b3261e', weight: 4, opacity: 0.9, dashArray: '10 6' }; }
 		if (p.status === 'done') { return { color: '#6b7280', weight: 3, opacity: 0.8, dashArray: '8 6' }; }
 		if (p.status === 'part') { return { color: '#b45309', weight: 4, opacity: 0.9, dashArray: '12 4 2 4' }; }
 		if (S.sel && !inSel) { return { color: '#2563eb', weight: 2.5, opacity: 0.3 }; }
@@ -179,7 +181,7 @@
 	function legend() {
 		return '<div class="ssr-legend"><h3>Key</h3><ul>' +
 			'<li><i class="k open"></i>To walk</li><li><i class="k done"></i>Done (closed for the season)</li>' +
-			'<li><i class="k part"></i>Part done</li><li><i class="k blocked"></i>No-sale</li>' +
+			'<li><i class="k part"></i>Part done</li><li><i class="k blocked"></i>No-sale</li><li><i class="k partns"></i>Partly no-sale (some houses)</li>' +
 			'<li><i class="k major"></i>Don\'t walk (main road / no sidewalk)</li></ul></div>';
 	}
 
