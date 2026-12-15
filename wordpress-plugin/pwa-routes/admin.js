@@ -326,7 +326,7 @@
 		el.innerHTML =
 			'<div class="ssr-row"><button type="button" class="button button-primary" id="ssr-draw">Draw a no-sale area</button></div>' +
 			'<p class="ssr-muted">Click points around a neighbourhood, then Finish. Streets and single houses are marked from a street (click it on the map).</p>' +
-			'<h3>Waiting for a decision (' + sug.length + ')</h3>' +
+			'<h3>Waiting for a decision' + (sug.length ? ' (' + sug.length + ')' : '') + '</h3>' +
 			(sug.length ? '<ul class="ssr-q">' + sug.map(function (r) {
 				var nos = streetNos(r.street_key);
 				return '<li data-id="' + r.id + '"><div><b>' + what(r) + '</b> · ' + esc(S.reasons[r.reason] || r.reason) +

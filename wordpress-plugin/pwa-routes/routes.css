@@ -117,3 +117,4 @@
 .ssr-gone summary { cursor: pointer; font-weight: 600; color: var(--mute); }
 .ssr-acts .button-link + .button-link { margin-left: 8px; }
 .k.partns { border-top-style: dashed; border-color: var(--blocked); }
+.ssr-count[hidden] { display: none; }
