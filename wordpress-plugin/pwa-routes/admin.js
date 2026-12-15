@@ -200,7 +200,7 @@
 			'<div><dt>Target size</dt><dd>' + d.plan.target + ' houses</dd></div>' +
 			'<div><dt>Still to walk</dt><dd>' + num(left) + '</dd></div>' +
 			'<div><dt>Streets done</dt><dd>' + done + ' of ' + d.pieces.length + '</dd></div></dl>' +
-			'<div class="ssr-row"><label title="About how many houses each map should hold - roughly one team's day of selling. Redraw cuts the town into maps of about this many walkable houses (no-sale houses and main roads don't count). Smaller = more maps, each easier to finish; bigger = fewer, larger maps. Last season a team covered about 450 houses a day.">Map size <span class="ssr-help" aria-hidden="true">?</span> <input type="number" id="ssr-target" min="150" max="1200" step="25" value="' + d.plan.target + '"></label>' +
+			'<div class="ssr-row"><label title="About how many houses each map should hold - roughly one team\'s day of selling. Redraw cuts the town into maps of about this many walkable houses (no-sale houses and main roads don\'t count). Smaller = more maps, each easier to finish; bigger = fewer, larger maps. Last season a team covered about 450 houses a day.">Map size <span class="ssr-help" aria-hidden="true">?</span> <input type="number" id="ssr-target" min="150" max="1200" step="25" value="' + d.plan.target + '"></label>' +
 			'<button type="button" class="button" id="ssr-redraw">Redraw maps</button></div>' +
 			'<p class="ssr-muted">Redrawing replaces every map in this plan and clears its handouts and street marks.</p>' +
 			'<div id="ssr-demo" class="ssr-demo"></div>' +
