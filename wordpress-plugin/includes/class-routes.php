@@ -2120,6 +2120,8 @@ class Subsales_Routes {
 	public static function admin_menu() {
 		add_submenu_page( 'subsales-management', 'Sales Maps (prototype)', 'Sales Maps (prototype)', 'manage_options',
 			'subsales-routes', array( __CLASS__, 'render_admin' ) );
+		add_submenu_page( 'subsales-management', 'Sales History', 'Sales History', 'manage_options',
+			'subsales-sales-history', function() { include SUBSALES_PLUGIN_PATH . 'admin/sales-history-page.php'; } );
 	}
 
 	public static function render_admin() {
