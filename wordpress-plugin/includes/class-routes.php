@@ -1410,7 +1410,36 @@ class Subsales_Routes {
 			$data['area'] = wp_json_encode( $poly );
 		}
 		$wpdb->insert( self::t( 'nosale' ), $data );
-		return intval( $wpdb->insert_id );
+		$id = intval( $wpdb->insert_id );
+		if ( 'active' === $data['status'] ) {
+			self::resolve_covered( $id );
+		}
+		return $id;
+	}
+
+	/**
+	 * Once an admin has decided a street, a still-waiting suggestion for the
+	 * same street (an OpenStreetMap hint, a driver's report) is answered too -
+	 * it shouldn't sit in "Waiting for a decision" asking the same question.
+	 * Same street = same name and the same stretch (not a same-named street
+	 * across town).
+	 */
+	public static function resolve_covered( $rule_id ) {
+		global $wpdb;
+		$t    = self::t( 'nosale' );
+		$rule = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$t} WHERE id = %d", $rule_id ), ARRAY_A );
+		if ( ! $rule || 'active' !== $rule['status'] || '' === (string) $rule['street_key'] ) {
+			return;
+		}
+		$near = json_decode( (string) $rule['near'], true ) ?: array();
+		foreach ( $wpdb->get_results( $wpdb->prepare( "SELECT id, near FROM {$t} WHERE status = 'suggested' AND street_key = %s AND id <> %d",
+			$rule['street_key'], $rule_id ), ARRAY_A ) as $s ) {
+			$other = json_decode( (string) $s['near'], true ) ?: array();
+			if ( ! $near || ! $other || self::lines_touch( $near, $other, 800 ) ) {
+				$wpdb->update( $t, array( 'status' => 'dismissed', 'decided_by' => 'Already decided (entry #' . $rule_id . ')',
+					'decided_at' => current_time( 'mysql', true ) ), array( 'id' => $s['id'] ) );
+			}
+		}
 	}
 
 	/**
@@ -1473,6 +1502,7 @@ class Subsales_Routes {
 			$map[ $decision ] += array( 'kind' => 'range', 'from_no' => min( $from_no, $to_no ), 'to_no' => max( $from_no, $to_no ) );
 		}
 		$wpdb->update( self::t( 'nosale' ), $map[ $decision ] + array( 'decided_by' => $who, 'decided_at' => current_time( 'mysql', true ) ), array( 'id' => intval( $id ) ) );
+		self::resolve_covered( intval( $id ) );
 		return true;
 	}
 

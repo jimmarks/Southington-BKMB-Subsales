@@ -1,5 +1,5 @@
 /* Sales Maps (prototype) - admin big-screen tool */
-.ssr-wrap { --ink: #111827; --mute: #6b7280; --line: #e5e7eb; --open: #2563eb; --done: #6b7280; --part: #b45309; --blocked: #b3261e; --major: #5b5b66; margin-right: 20px; }
+.ssr-wrap { --ink: #111827; --mute: #6b7280; --line: #e5e7eb; --open: #2563eb; --done: #15803d; --part: #b45309; --blocked: #b3261e; --major: #5b5b66; margin-right: 20px; }
 .ssr-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin: 8px 0 12px; }
 .ssr-head h1 { margin: 0; display: flex; align-items: center; gap: 12px; }
 .ssr-proto { font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: #92400e; background: #fef3c7; border: 1px solid #fcd34d; border-radius: 4px; padding: 3px 8px; }
@@ -65,7 +65,7 @@
 .ssr-legend li { display: flex; align-items: center; gap: 8px; margin: 0; }
 .k { display: inline-block; width: 34px; height: 0; border-top: 4px solid; }
 .k.open { border-color: var(--open); }
-.k.done { border-top-style: dashed; border-color: var(--done); border-top-width: 3px; }
+.k.done { border-top-style: solid; border-color: #15803d; border-top-width: 4px; }
 .k.part { border-top-style: dashed; border-color: var(--part); }
 .k.blocked { border-top-style: dotted; border-color: var(--blocked); }
 .k.major { border-top-style: dotted; border-color: var(--major); border-top-width: 2px; opacity: .7; }

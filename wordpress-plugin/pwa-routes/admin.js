@@ -44,7 +44,7 @@
 		if (p.walk <= 0 && p.blocked > 0) { return { color: '#b3261e', weight: 4, opacity: 0.85, dashArray: '2 7' }; }
 		// Some houses closed, some not (a number range, or a closed house).
 		if (p.blocked > 0) { return { color: '#b3261e', weight: 4, opacity: 0.9, dashArray: '10 6' }; }
-		if (p.status === 'done') { return { color: '#6b7280', weight: 3, opacity: 0.8, dashArray: '8 6' }; }
+		if (p.status === 'done') { return { color: '#15803d', weight: 4, opacity: 0.85 }; }
 		if (p.status === 'part') { return { color: '#b45309', weight: 4, opacity: 0.9, dashArray: '12 4 2 4' }; }
 		if (S.sel && !inSel) { return { color: '#2563eb', weight: 2.5, opacity: 0.3 }; }
 		return { color: inSel ? '#1d4ed8' : '#2563eb', weight: inSel ? 5 : 3.5, opacity: inSel ? 0.95 : 0.7 };
@@ -79,6 +79,11 @@
 			});
 		});
 		S.rules.forEach(function (r) {
+			if (r.status === 'active' && r.kind === 'street' && r.near) {
+				JSON.parse(r.near).forEach(function (ln) {
+					L.polyline(ln.map(function (q) { return [q[1], q[0]]; }), { color: '#b3261e', weight: 4, opacity: 0.85, dashArray: '2 7', interactive: false }).addTo(gRules);
+				});
+			}
 			if (r.kind !== 'area' || !r.area) { return; }
 			var pts = JSON.parse(r.area);
 			L.polygon(pts.map(function (p) { return [p[1], p[0]]; }), {
