@@ -113,3 +113,6 @@
 .ssr-ho .ssr-acts .button-link { margin-right: 8px; }
 .ssr-ho .ssr-acts .button-link + .button-link { margin-left: 0; }
 .ssr-part input[type=number] { width: 70px; }
+.ssr-gone { margin-top: 12px; }
+.ssr-gone summary { cursor: pointer; font-weight: 600; color: var(--mute); }
+.ssr-acts .button-link + .button-link { margin-left: 8px; }

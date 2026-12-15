@@ -1037,7 +1037,7 @@ class Subsales_Routes {
 		$pieces = $wpdb->get_results( $wpdb->prepare( 'SELECT id, street_key, houses, major FROM ' . self::t( 'pieces' ) . ' WHERE plan_id = %d', $plan['id'] ), OBJECT_K );
 		$out    = array();
 		foreach ( $pieces as $id => $p ) {
-			$out[ $id ] = array( 'walk' => $p->major ? 0 : intval( $p->houses ), 'blocked' => 0, 'reasons' => array(), 'skip' => array() );
+			$out[ $id ] = array( 'walk' => $p->major ? 0 : intval( $p->houses ), 'blocked' => 0, 'reasons' => array(), 'skip' => array(), 'rules' => array() );
 		}
 		if ( ! $rules ) {
 			return $out;
@@ -1073,11 +1073,13 @@ class Subsales_Routes {
 				$out[ $pid ]['walk']--;
 				$out[ $pid ]['blocked']++;
 				$out[ $pid ]['reasons'][ $hit['reason'] ] = true;
+				$out[ $pid ]['rules'][ intval( $hit['id'] ) ] = true;
 				if ( $n > 0 ) { $out[ $pid ]['skip'][] = $n; }
 			}
 		}
 		foreach ( $out as &$o ) {
 			$o['reasons'] = array_keys( $o['reasons'] );
+			$o['rules']   = array_keys( $o['rules'] );
 			sort( $o['skip'] );
 			$o['skip'] = array_slice( $o['skip'], 0, 30 );
 		}
@@ -1131,13 +1133,13 @@ class Subsales_Routes {
 		}
 		foreach ( $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM ' . self::t( 'pieces' ) . ' WHERE plan_id = %d' . $where, $plan_id ), ARRAY_A ) as $p ) {
 			$id  = intval( $p['id'] );
-			$c   = $counts[ $id ] ?? array( 'walk' => 0, 'blocked' => 0, 'reasons' => array(), 'skip' => array() );
+			$c   = $counts[ $id ] ?? array( 'walk' => 0, 'blocked' => 0, 'reasons' => array(), 'skip' => array(), 'rules' => array() );
 			$mk  = $marks[ $id ] ?? null;
 			$st  = $mk ? $mk['status'] : 'open';
 			$pieces[] = array(
 				'id' => $id, 'map_id' => intval( $p['map_id'] ), 'name' => $p['name'], 'key' => $p['street_key'],
 				'min' => $p['min_no'] !== null ? intval( $p['min_no'] ) : null, 'max' => $p['max_no'] !== null ? intval( $p['max_no'] ) : null,
-				'houses' => intval( $p['houses'] ), 'walk' => $c['walk'], 'blocked' => $c['blocked'], 'reasons' => $c['reasons'], 'skip' => $c['skip'],
+				'houses' => intval( $p['houses'] ), 'walk' => $c['walk'], 'blocked' => $c['blocked'], 'reasons' => $c['reasons'], 'skip' => $c['skip'], 'rules' => $c['rules'],
 				'major' => (bool) $p['major'], 'lines' => json_decode( $p['geom'], true ) ?: array(),
 				'status' => $st, 'note' => $mk ? $mk['note'] : '', 'by' => $mk ? $mk['by_name'] : '',
 				'team' => $mk && $mk['team_id'] && isset( $teams[ $mk['team_id'] ] ) ? $teams[ $mk['team_id'] ]->name : '',
@@ -1401,6 +1403,8 @@ class Subsales_Routes {
 			'season'    => array( 'status' => 'active', 'scope' => 'season', 'season_id' => intval( Subsales_Database::current_season_id() ) ),
 			'permanent' => array( 'status' => 'active', 'scope' => 'permanent', 'season_id' => null ),
 			'dismiss'   => array( 'status' => 'dismissed' ),
+			// Undo: back into the queue to be decided again.
+			'review'    => array( 'status' => 'suggested', 'scope' => 'permanent', 'season_id' => null ),
 		);
 		if ( ! isset( $map[ $decision ] ) ) {
 			return new WP_Error( 'bad_decision', 'Close for this season, close for good, or dismiss.', array( 'status' => 400 ) );
@@ -1415,7 +1419,7 @@ class Subsales_Routes {
 
 	public static function nosale_list() {
 		global $wpdb;
-		return $wpdb->get_results( 'SELECT * FROM ' . self::t( 'nosale' ) . " WHERE status <> 'dismissed' ORDER BY status DESC, id DESC", ARRAY_A );
+		return $wpdb->get_results( 'SELECT * FROM ' . self::t( 'nosale' ) . ' ORDER BY status DESC, id DESC', ARRAY_A );
 	}
 
 	// ------------------------------------------------------------------

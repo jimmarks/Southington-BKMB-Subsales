@@ -249,6 +249,14 @@
 			'<fieldset><legend>Walk it?</legend><div class="ssr-row">' +
 				(p.major ? '<button type="button" class="button" data-walk="1">Kids can walk this road</button>'
 					: '<button type="button" class="button" data-walk="0">Don\'t walk (no sidewalk)</button>') + '</div></fieldset>' +
+			((p.rules || []).length ? '<fieldset><legend>Closed by</legend>' + p.rules.map(function (id) {
+				var r = S.rules.filter(function (x) { return +x.id === +id; })[0];
+				if (!r) { return ''; }
+				var span = r.kind === 'range' ? ' nos. ' + (r.from_no === r.to_no ? r.from_no : r.from_no + '–' + r.to_no) : r.kind === 'area' ? ' (drawn area)' : ' (whole street)';
+				return '<div class="ssr-row"><span>' + esc(S.reasons[r.reason] || r.reason) + span + ' · ' + (r.scope === 'season' ? 'this season' : 'for good') + '</span>' +
+					'<button type="button" class="button-link" data-redo="' + r.id + '" data-d="review">Review again</button>' +
+					'<button type="button" class="button-link" data-redo="' + r.id + '" data-d="dismiss">Remove</button></div>';
+			}).join('') + '</fieldset>' : '') +
 			'<fieldset><legend>No-sale</legend>' +
 				'<div class="ssr-row"><select id="ssr-reason">' + reasons + '</select>' +
 				'<select id="ssr-scope"><option value="permanent">For good</option><option value="season">This season only</option></select></div>' +
@@ -259,6 +267,7 @@
 			'<fieldset><legend>Move to another map</legend><div class="ssr-row"><input type="number" id="ssr-move" min="1" placeholder="Map no.">' +
 				'<button type="button" class="button" id="ssr-move-go">Move</button></div></fieldset>';
 		$('.ssr-back', el).onclick = function () { showMapDetail(m); };
+		wireRedo(el, function () { showPiece(p.id); });
 		$$('[data-st]', el).forEach(function (b) {
 			b.onclick = function () {
 				api('pieces/' + p.id, { method: 'POST', body: { status: b.dataset.st, note: $('#ssr-pnote').value } })
@@ -296,6 +305,7 @@
 		var el = $('[data-pane="nosale"]');
 		var sug = S.rules.filter(function (r) { return r.status === 'suggested'; });
 		var act = S.rules.filter(function (r) { return r.status === 'active'; });
+		var gone = S.rules.filter(function (r) { return r.status === 'dismissed'; });
 		var q = $('#ssr-queue'); q.hidden = !sug.length; q.textContent = sug.length;
 		var what = function (r) {
 			if (r.kind === 'street') { return esc(r.name); }
@@ -322,8 +332,13 @@
 			'<h3>Active (' + act.length + ')</h3>' +
 			(act.length ? '<table class="ssr-t"><tbody>' + act.map(function (r) {
 				return '<tr><td>' + what(r) + ' <button type="button" class="button-link" data-zoom="' + r.id + '">Show</button></td><td>' + esc(S.reasons[r.reason] || r.reason) + '</td><td>' + (r.scope === 'season' ? 'This season' : 'For good') +
-					'</td><td><button type="button" class="button-link" data-undo="' + r.id + '">Remove</button></td></tr>';
-			}).join('') + '</tbody></table>' : '<p class="ssr-muted">None yet. Start with last year\'s highlighted no-soliciting streets.</p>');
+					'</td><td class="ssr-acts"><button type="button" class="button-link" data-redo="' + r.id + '" data-d="review">Review again</button>' +
+					'<button type="button" class="button-link" data-redo="' + r.id + '" data-d="dismiss">Remove</button></td></tr>';
+			}).join('') + '</tbody></table>' : '<p class="ssr-muted">None yet. Start with last year\'s highlighted no-soliciting streets.</p>') +
+			(gone.length ? '<details class="ssr-gone"><summary>Removed or dismissed (' + gone.length + ')</summary><table class="ssr-t"><tbody>' + gone.map(function (r) {
+				return '<tr><td>' + what(r) + ' <button type="button" class="button-link" data-zoom="' + r.id + '">Show</button></td><td>' + esc(S.reasons[r.reason] || r.reason) +
+					'</td><td><button type="button" class="button-link" data-redo="' + r.id + '" data-d="review">Review again</button></td></tr>';
+			}).join('') + '</tbody></table></details>' : '');
 		$$('li[data-id] [data-d]', el).forEach(function (b) {
 			b.onclick = function () {
 				var li = b.closest('li'), body = { decision: b.dataset.d };
@@ -337,12 +352,19 @@
 		$$('[data-zoom]', el).forEach(function (b) {
 			b.onclick = function () { zoomRule(S.rules.filter(function (r) { return String(r.id) === b.dataset.zoom; })[0]); };
 		});
-		$$('[data-undo]', el).forEach(function (b) {
+		wireRedo(el);
+		$('#ssr-draw').onclick = startDraw;
+	}
+
+	// Undo a decision: send it back to the queue, or remove it.
+	function wireRedo(root, after) {
+		$$('[data-redo]', root).forEach(function (b) {
 			b.onclick = function () {
-				api('nosale/' + b.dataset.undo, { method: 'POST', body: { decision: 'dismiss' } }).then(refresh).catch(fail);
+				api('nosale/' + b.dataset.redo, { method: 'POST', body: { decision: b.dataset.d } })
+					.then(function () { toast(b.dataset.d === 'review' ? 'Back in "Waiting for a decision".' : 'Removed.'); return refresh(); })
+					.then(function () { if (after) { after(); } }).catch(fail);
 			};
 		});
-		$('#ssr-draw').onclick = startDraw;
 	}
 
 	// House-number span a street has in this plan, e.g. "2–246".
