@@ -22,6 +22,13 @@ $base = SUBSALES_PLUGIN_URL . 'pwa-routes/';
 	</div>
 	<div class="ssr-body">
 		<div id="ssr-map" class="ssr-map" aria-label="Map of Southington"></div>
+		<div class="ssr-col">
+		<form class="ssr-search" id="ssr-search" role="search">
+			<label for="ssr-street" class="screen-reader-text">Find a street</label>
+			<input type="search" id="ssr-street" list="ssr-streets" placeholder="Find a street…" autocomplete="off">
+			<datalist id="ssr-streets"></datalist>
+			<button type="submit" class="button">Find</button>
+		</form>
 		<aside class="ssr-side">
 			<nav class="ssr-tabs" role="tablist">
 				<button type="button" data-tab="overview" class="on">Overview</button>
@@ -35,6 +42,7 @@ $base = SUBSALES_PLUGIN_URL . 'pwa-routes/';
 			<section class="ssr-pane" data-pane="handout" hidden></section>
 			<section class="ssr-pane ssr-detail" id="ssr-detail" hidden></section>
 		</aside>
+		</div>
 	</div>
 	<p class="ssr-credit">Road data © OpenStreetMap contributors (ODbL). Houses: town parcel addresses.</p>
 </div>

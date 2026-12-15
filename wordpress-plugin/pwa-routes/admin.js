@@ -130,7 +130,38 @@
 		clearTimeout(t._h); t._h = setTimeout(function () { t.className = ''; }, 3500);
 	}
 
-	function renderAll() { renderOverview(); renderMaps(); renderNosale(); renderHandout(); }
+	function renderAll() { renderOverview(); renderMaps(); renderNosale(); renderHandout(); fillStreets(); }
+
+	// ---- street search ---------------------------------------------------------
+	function fillStreets() {
+		var names = {};
+		S.data.pieces.forEach(function (p) { names[p.name] = true; });
+		$('#ssr-streets').innerHTML = Object.keys(names).sort().map(function (n) { return '<option value="' + esc(n) + '"></option>'; }).join('');
+	}
+	$('#ssr-search').onsubmit = function (e) {
+		e.preventDefault();
+		var q = $('#ssr-street').value.trim().toLowerCase();
+		if (!q || !S.data) { return; }
+		var hits = S.data.pieces.filter(function (p) { return p.name.toLowerCase() === q; });
+		if (!hits.length) { hits = S.data.pieces.filter(function (p) { return p.name.toLowerCase().indexOf(q) !== -1; }); }
+		var names = {}; hits.forEach(function (p) { names[p.name] = true; });
+		if (!hits.length) { toast('No street by that name in this plan.', true); return; }
+		if (Object.keys(names).length > 1) { toast(Object.keys(names).length + ' streets match - pick one from the list.', true); return; }
+		gFocus.clearLayers();
+		var b = L.latLngBounds([]);
+		hits.forEach(function (p) {
+			(p.lines || []).forEach(function (ln) {
+				var ll = ln.map(function (q2) { return [q2[1], q2[0]]; });
+				L.polyline(ll, { color: '#facc15', weight: 14, opacity: 0.55 }).addTo(gFocus);
+				L.polyline(ll, { color: '#111', weight: 3, dashArray: '8 6' }).addTo(gFocus);
+				ll.forEach(function (q2) { b.extend(q2); });
+			});
+		});
+		if (b.isValid()) { map.fitBounds(b, { padding: [60, 60], maxZoom: 17 }); }
+		// One stretch: open it, ready to mark. Several (a long street across
+		// maps): open the first; the rest are highlighted on the map.
+		showPiece(hits[0].id);
+	};
 
 	// ---- overview: capacity -------------------------------------------------
 	function renderOverview() {
