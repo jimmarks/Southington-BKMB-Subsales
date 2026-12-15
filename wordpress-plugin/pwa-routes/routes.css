@@ -112,3 +112,4 @@
 .ssr-qr.small svg { width: 110px; height: 110px; }
 .ssr-ho .ssr-acts .button-link { margin-right: 8px; }
 .ssr-ho .ssr-acts .button-link + .button-link { margin-left: 0; }
+.ssr-part input[type=number] { width: 70px; }

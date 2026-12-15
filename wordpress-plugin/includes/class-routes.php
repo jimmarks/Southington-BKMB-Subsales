@@ -1343,7 +1343,7 @@ class Subsales_Routes {
 		return intval( $wpdb->insert_id );
 	}
 
-	public static function decide_nosale( $id, $decision, $who ) {
+	public static function decide_nosale( $id, $decision, $who, $from_no = 0, $to_no = 0 ) {
 		global $wpdb;
 		$map = array(
 			'season'    => array( 'status' => 'active', 'scope' => 'season', 'season_id' => intval( Subsales_Database::current_season_id() ) ),
@@ -1352,6 +1352,10 @@ class Subsales_Routes {
 		);
 		if ( ! isset( $map[ $decision ] ) ) {
 			return new WP_Error( 'bad_decision', 'Close for this season, close for good, or dismiss.', array( 'status' => 400 ) );
+		}
+		// Closing only part of a reported street: it becomes a house-number range.
+		if ( 'dismiss' !== $decision && $from_no > 0 ) {
+			$map[ $decision ] += array( 'kind' => 'range', 'from_no' => min( $from_no, $to_no ), 'to_no' => max( $from_no, $to_no ) );
 		}
 		$wpdb->update( self::t( 'nosale' ), $map[ $decision ] + array( 'decided_by' => $who, 'decided_at' => current_time( 'mysql', true ) ), array( 'id' => intval( $id ) ) );
 		return true;
@@ -1660,7 +1664,8 @@ class Subsales_Routes {
 	}
 
 	public static function rest_nosale_decide( $r ) {
-		$res = self::decide_nosale( intval( $r['id'] ), (string) $r->get_param( 'decision' ), self::admin_name() );
+		$res = self::decide_nosale( intval( $r['id'] ), (string) $r->get_param( 'decision' ), self::admin_name(),
+			intval( $r->get_param( 'from_no' ) ), intval( $r->get_param( 'to_no' ) ) ?: intval( $r->get_param( 'from_no' ) ) );
 		return is_wp_error( $res ) ? $res : rest_ensure_response( array( 'success' => true ) );
 	}
 

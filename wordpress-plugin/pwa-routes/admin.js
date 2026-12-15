@@ -309,22 +309,33 @@
 			'<p class="ssr-muted">Click points around a neighbourhood, then Finish. Streets and single houses are marked from a street (click it on the map).</p>' +
 			'<h3>Waiting for a decision (' + sug.length + ')</h3>' +
 			(sug.length ? '<ul class="ssr-q">' + sug.map(function (r) {
+				var nos = streetNos(r.street_key);
 				return '<li data-id="' + r.id + '"><div><b>' + what(r) + '</b> · ' + esc(S.reasons[r.reason] || r.reason) +
-					'<br><small>' + esc(src[r.source] || r.source) + (r.created_by && r.source === 'driver' ? ' · ' + esc(r.created_by) : '') + (r.note ? ' · “' + esc(r.note) + '”' : '') + '</small></div>' +
+					' <button type="button" class="button-link" data-zoom="' + r.id + '">Show on map</button>' +
+					'<br><small>' + esc(src[r.source] || r.source) + (r.created_by && r.source === 'driver' ? ' · ' + esc(r.created_by) : '') + (r.note ? ' · “' + esc(r.note) + '”' : '') +
+					(nos ? ' · houses ' + nos : '') + '</small></div>' +
+					(r.kind === 'street' ? '<div class="ssr-row ssr-part"><span class="ssr-or">Only part of it? Nos.</span><input type="number" class="ssr-pf" min="0" placeholder="from"><input type="number" class="ssr-pt" min="0" placeholder="to"><span class="ssr-or">(leave blank for the whole street)</span></div>' : '') +
 					'<div class="ssr-row"><button type="button" class="button" data-d="season">Close this season</button>' +
 					'<button type="button" class="button" data-d="permanent">Close for good</button>' +
 					'<button type="button" class="button-link" data-d="dismiss">Dismiss</button></div></li>';
 			}).join('') + '</ul>' : '<p class="ssr-muted">Nothing waiting.</p>') +
 			'<h3>Active (' + act.length + ')</h3>' +
 			(act.length ? '<table class="ssr-t"><tbody>' + act.map(function (r) {
-				return '<tr><td>' + what(r) + '</td><td>' + esc(S.reasons[r.reason] || r.reason) + '</td><td>' + (r.scope === 'season' ? 'This season' : 'For good') +
+				return '<tr><td>' + what(r) + ' <button type="button" class="button-link" data-zoom="' + r.id + '">Show</button></td><td>' + esc(S.reasons[r.reason] || r.reason) + '</td><td>' + (r.scope === 'season' ? 'This season' : 'For good') +
 					'</td><td><button type="button" class="button-link" data-undo="' + r.id + '">Remove</button></td></tr>';
 			}).join('') + '</tbody></table>' : '<p class="ssr-muted">None yet. Start with last year\'s highlighted no-soliciting streets.</p>');
 		$$('li[data-id] [data-d]', el).forEach(function (b) {
 			b.onclick = function () {
-				var id = b.closest('li').dataset.id;
-				api('nosale/' + id, { method: 'POST', body: { decision: b.dataset.d } }).then(function () { toast('Saved.'); return refresh(); }).catch(fail);
+				var li = b.closest('li'), body = { decision: b.dataset.d };
+				var f = li.querySelector('.ssr-pf'), t = li.querySelector('.ssr-pt');
+				if (f && b.dataset.d !== 'dismiss' && (f.value || t.value)) {
+					body.from_no = +f.value || +t.value; body.to_no = +t.value || +f.value;
+				}
+				api('nosale/' + li.dataset.id, { method: 'POST', body: body }).then(function () { toast('Saved.'); gFocus.clearLayers(); return refresh(); }).catch(fail);
 			};
+		});
+		$$('[data-zoom]', el).forEach(function (b) {
+			b.onclick = function () { zoomRule(S.rules.filter(function (r) { return String(r.id) === b.dataset.zoom; })[0]); };
 		});
 		$$('[data-undo]', el).forEach(function (b) {
 			b.onclick = function () {
@@ -332,6 +343,39 @@
 			};
 		});
 		$('#ssr-draw').onclick = startDraw;
+	}
+
+	// House-number span a street has in this plan, e.g. "2–246".
+	function streetNos(key) {
+		if (!key || !S.data) { return ''; }
+		var lo = Infinity, hi = -Infinity;
+		S.data.pieces.forEach(function (p) { if (p.key === key && p.min) { lo = Math.min(lo, p.min); hi = Math.max(hi, p.max); } });
+		return isFinite(lo) ? (lo === hi ? String(lo) : lo + '–' + hi) : '';
+	}
+
+	// Fly to a no-sale entry and outline it in a heavy dashed line.
+	var gFocus = L.layerGroup().addTo(map);
+	function zoomRule(r) {
+		if (!r) { return; }
+		gFocus.clearLayers();
+		var b = L.latLngBounds([]);
+		if (r.kind === 'area' && r.area) {
+			var pts = JSON.parse(r.area).map(function (p) { return [p[1], p[0]]; });
+			L.polygon(pts, { color: '#111', weight: 4, dashArray: '8 6', fill: false }).addTo(gFocus);
+			pts.forEach(function (p) { b.extend(p); });
+		} else if (S.data) {
+			S.data.pieces.forEach(function (p) {
+				if (p.key !== r.street_key) { return; }
+				(p.lines || []).forEach(function (ln) {
+					var ll = ln.map(function (q) { return [q[1], q[0]]; });
+					L.polyline(ll, { color: '#facc15', weight: 14, opacity: 0.55 }).addTo(gFocus);
+					L.polyline(ll, { color: '#111', weight: 3, dashArray: '8 6' }).addTo(gFocus);
+					ll.forEach(function (q) { b.extend(q); });
+				});
+			});
+		}
+		if (b.isValid()) { map.fitBounds(b, { padding: [60, 60], maxZoom: 17 }); }
+		else { toast('That street isn\'t on any map in this plan.', true); }
 	}
 
 	function startDraw() {
