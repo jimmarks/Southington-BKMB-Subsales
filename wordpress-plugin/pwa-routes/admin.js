@@ -323,7 +323,7 @@
 				return '<li data-id="' + r.id + '"><div><b>' + what(r) + '</b> · ' + esc(S.reasons[r.reason] || r.reason) +
 					' <button type="button" class="button-link" data-zoom="' + r.id + '">Show on map</button>' +
 					'<br><small>' + esc(src[r.source] || r.source) + (r.created_by && r.source === 'driver' ? ' · ' + esc(r.created_by) : '') + (r.note ? ' · “' + esc(r.note) + '”' : '') +
-					(nos ? ' · houses ' + nos : '') + '</small></div>' +
+					(nos ? ' · houses ' + nos : (r.kind === 'street' ? ' · <b>no houses in the address list</b>' : '')) + '</small></div>' +
 					(r.kind === 'street' ? '<div class="ssr-row ssr-part"><span class="ssr-or">Only part of it? Nos.</span><input type="number" class="ssr-pf" min="0" placeholder="from"><input type="number" class="ssr-pt" min="0" placeholder="to"><span class="ssr-or">(leave blank for the whole street)</span></div>' : '') +
 					'<div class="ssr-row"><button type="button" class="button" data-d="season">Close this season</button>' +
 					'<button type="button" class="button" data-d="permanent">Close for good</button>' +
@@ -404,6 +404,18 @@
 					ll.forEach(function (q) { b.extend(q); });
 				});
 			});
+		}
+		if (!b.isValid() && r.near) {
+			// A road with no houses on it in the town's address list (often a
+			// private road inside a park, whose homes are listed under the
+			// park's name). Show where it is anyway.
+			JSON.parse(r.near).forEach(function (ln) {
+				var ll = ln.map(function (q) { return [q[1], q[0]]; });
+				L.polyline(ll, { color: '#facc15', weight: 14, opacity: 0.55 }).addTo(gFocus);
+				L.polyline(ll, { color: '#111', weight: 3, dashArray: '8 6' }).addTo(gFocus);
+				ll.forEach(function (q) { b.extend(q); });
+			});
+			toast('No houses on this road in the town\'s address list, so closing it changes nothing on the maps.');
 		}
 		if (b.isValid()) { map.fitBounds(b, { padding: [60, 60], maxZoom: 17 }); }
 		else { toast('That street isn\'t on any map in this plan.', true); }
