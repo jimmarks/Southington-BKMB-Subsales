@@ -19,6 +19,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Black-and-white printable sheet for any team-day (line styles, not colour) with a street checklist.
 - Off for drivers until the `subsales_routes_prototype` option is set; admins can preview any team-day's driver view and sheet. Road data lives in uploads/subsales-routes/roads.json (Geofabrik Connecticut extract, ODbL).
 
+## [3.85.0] - 2026-12-15
+
+### Changed - delivery manifests
+- **Where a stop is comes only from the address typed on the order.** The seller's GPS is never used as a location (it could be a parking lot across town), and a street with the same name but a different type ("Washington St" vs Washington Dr) is no longer taken as a match. Out-of-town addresses must match the town they name, so "Gwen Rd, Meriden" no longer lands on Southington's Gwen Rd. Anything not found exactly is listed as an address problem at the top of that seller's stops. The same rules drive the Address Coverage Report.
+- Google is only trusted when it finds the house itself (rooftop or street-number range); a street- or town-level guess is flagged instead of routed.
+- **Units are kept and printed.** Two orders to the same building only become one stop when the unit matches too. Delivery notes print under the address.
+- **Orders not on any manifest print on their own first page**, with the reason, instead of only appearing on the Breakdown screen.
+- **Directions QR codes are back**: one per leg of up to 9 stops, printed at the start of the leg. Each holds a short link (/r/CODE) that opens Google Maps directions from where the driver is through those stops, so the code is small and scans from paper.
+- Every page shows the seller, their team, the delivery date and "Page N of M". Manifests are ordered by team, then name. Packing lists count from the orders (a product removed mid-season still counts) and show the number of stops.
+- The Delivery page has a Season picker (rehearse on an earlier season) and now shows its error messages. Sale-day grouping uses the local date, not UTC.
+
+### Fixed
+- The Administrative CSV exported every season's orders; now only the current season's.
+- Editing an order in admin wiped the unit the app had saved.
+- The Google lookup cache never saved anything (missing key), so every run re-asked Google.
+
 ## [3.84.4] - 2026-12-11
 
 ### Security

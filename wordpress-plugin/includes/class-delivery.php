@@ -31,6 +31,51 @@ class Subsales_Delivery {
      */
     public static function register_hooks() {
         add_action( 'admin_post_subsales_generate_delivery_pdf', array( __CLASS__, 'handle_generate_manifest' ) );
+        add_action( 'wp', array( __CLASS__, 'serve_short_link' ), 1 );
+    }
+
+    /**
+     * Short links for the manifest QR codes: /r/CODE -> Google Maps directions.
+     *
+     * The old QR codes held a whole Google Maps URL with ten full addresses,
+     * which made a dense square printers and phone cameras could not read.
+     * A short code keeps the QR small and simple. Kept 120 days.
+     */
+    public static function short_link( $url ) {
+        $code = strtoupper( substr( base_convert( substr( md5( $url ), 0, 12 ), 16, 36 ), 0, 7 ) );
+        set_transient( 'ss_r_' . $code, $url, 120 * DAY_IN_SECONDS );
+        return home_url( '/r/' . $code );
+    }
+
+    public static function serve_short_link() {
+        $path = trim( (string) parse_url( $_SERVER['REQUEST_URI'], PHP_URL_PATH ), '/' );
+        if ( ! preg_match( '#^r/([A-Z0-9]{4,10})$#i', $path, $m ) ) {
+            return;
+        }
+        $url = get_transient( 'ss_r_' . strtoupper( $m[1] ) );
+        if ( ! $url || 0 !== strpos( $url, 'https://www.google.com/maps/' ) ) {
+            return; // a normal 404
+        }
+        nocache_headers();
+        wp_redirect( $url, 302 );
+        exit;
+    }
+
+    /** Google Maps directions from wherever the phone is, through these stops in order. */
+    private static function directions_url( $stops ) {
+        $pts = array();
+        foreach ( $stops as $o ) {
+            $pts[] = round( $o['lat'], 6 ) . ',' . round( $o['lng'], 6 );
+        }
+        // Empty first segment = "your location". Coordinates, not text: they are
+        // the point this manifest was routed on, so Maps can't re-guess them.
+        return 'https://www.google.com/maps/dir//' . implode( '/', $pts );
+    }
+
+    /** Address as printed: the typed address, with the unit beside it. */
+    private static function stop_address( $o ) {
+        $a = trim( (string) $o['address'] );
+        return '' !== trim( (string) ( $o['unit'] ?? '' ) ) ? $a . ' — Unit ' . trim( $o['unit'] ) : $a;
     }
     
     /**
@@ -62,292 +107,178 @@ class Subsales_Delivery {
         }
         
         update_option( 'order_sync_delivery_start_address', $start_address );
-        
+
         // Geocode starting address
         $start_coords = self::geocode_address( $start_address );
         if ( ! $start_coords ) {
-            wp_die( 'Could not geocode starting address. Please check your Google Maps API key and address.' );
+            wp_die( 'Could not find the starting address. Check the address, and the Google Maps API key in Settings.' );
         }
 
-        // Fetch orders (delivery date is for display only, not filtering).
-        // Scoped to the current season so a manifest run after a new season
-        // starts doesn't pull in already-delivered historical orders.
-        $current_season_id = Subsales_Database::current_season_id();
+        // Which season. Defaults to the current one; an earlier season can be
+        // picked to rehearse against real data.
+        $season_id = isset( $_POST['season_id'] ) ? intval( $_POST['season_id'] ) : 0;
+        if ( ! $season_id ) {
+            $season_id = intval( Subsales_Database::current_season_id() );
+        }
         $rows = $wpdb->get_results( $wpdb->prepare(
             "SELECT * FROM {$table} WHERE deleted = 0 AND season_id = %d ORDER BY id ASC",
-            $current_season_id
+            $season_id
         ), ARRAY_A );
 
         if ( empty( $rows ) ) {
-            $msg = rawurlencode( 'No orders found in database' );
+            $msg = rawurlencode( 'No orders found for that season.' );
             wp_safe_redirect( admin_url( 'admin.php?page=subsales-delivery&subsales_delivery_result=' . $msg ) );
             exit;
         }
-        
+
         subsales_log( 'INFO', 'delivery', 'Generating manifests for ' . count( $rows ) . ' total orders' );
 
         $configured_products = order_sync_get_products_config();
 
-        // NEW LOGIC: Distribute orders based on campaign signups
-        // Parsing and distribution are shared with the Distribution Breakdown
-        // screen. They used to be two separate copies of the same algorithm, so
-        // the screen an admin checks for fairness showed a split nobody received.
+        // Shared with the Distribution Breakdown screen, so what an admin checks
+        // there is exactly what prints here.
         $parsed_orders = self::parse_orders_for_delivery( $rows, $configured_products );
         $dist          = self::distribute_orders( $parsed_orders );
-        $member_orders = $dist['by_member'];
 
-        // Step 5: Build by_individual array for manifest generation (convert to expected format)
+        $team_names = $wpdb->get_results( "SELECT id, name FROM {$wpdb->prefix}ss_teams", OBJECT_K );
+
         $by_individual = array();
-        foreach ( $member_orders as $member_id => $orders ) {
-            // Get member name from database
-            $user_row = $wpdb->get_row( $wpdb->prepare(
-                "SELECT name FROM {$wpdb->prefix}ss_team_members WHERE id = %d",
-                $member_id
-            ), ARRAY_A );
-            
-            $member_name = ! empty( $user_row['name'] ) ? $user_row['name'] : "Member {$member_id}";
-            
+        foreach ( $dist['by_member'] as $member_id => $orders ) {
+            $name  = (string) $wpdb->get_var( $wpdb->prepare( "SELECT name FROM {$wpdb->prefix}ss_team_members WHERE id = %d", $member_id ) );
+            $teams = array();
+            foreach ( $orders as $o ) {
+                if ( $o['team_id'] && isset( $team_names[ $o['team_id'] ] ) ) {
+                    $teams[ $team_names[ $o['team_id'] ]->name ] = true;
+                }
+            }
             $by_individual[ $member_id ] = array(
-                'individual_id' => $member_id,
-                'individual_name' => $member_name,
-                'orders' => $orders
+                'individual_id'   => $member_id,
+                'individual_name' => '' !== $name ? $name : "Member {$member_id}",
+                'teams'           => implode( ', ', array_keys( $teams ) ),
+                'orders'          => self::combine_stops( $orders ),
             );
         }
+        // Team, then name: the order they are handed out in.
+        uasort( $by_individual, function( $a, $b ) {
+            return strcasecmp( $a['teams'] . '|' . $a['individual_name'], $b['teams'] . '|' . $b['individual_name'] );
+        } );
 
-        subsales_log( 'INFO', 'delivery', 'Orders grouped into ' . count( $by_individual ) . ' individual manifests' );
-
-        // Step 6: Combine multiple orders to the same address (preserving apt/unit numbers)
-        foreach ( $by_individual as &$group ) {
-            $orders = $group['orders'];
-            $by_address = array();
-            
-            foreach ( $orders as $order ) {
-                // Normalize address for grouping (retains apt/unit info)
-                $addr_norm = strtolower( trim( $order['address'] ) );
-                
-                if ( ! isset( $by_address[ $addr_norm ] ) ) {
-                    // First order for this address
-                    $by_address[ $addr_norm ] = array(
-                        'id' => $order['id'],
-                        'order_id' => $order['order_id'], // Will show first order ID
-                        'order_ids' => array( $order['order_id'] ), // Track all order IDs
-                        'team_id' => $order['team_id'],
-                        'entered_by_id' => $order['entered_by_id'],
-                        'created_at' => $order['created_at'],
-                        'order_date' => $order['order_date'],
-                        'address' => $order['address'], // Use original address format
-                        'customer' => array( $order['customer'] ), // Array to track multiple customers
-                        'phone' => array( $order['phone'] ), // Array to track multiple phones
-                        'lat' => $order['lat'],
-                        'lng' => $order['lng'],
-                        'products' => $order['products']
-                    );
-                } else {
-                    // Combine with existing order for this address
-                    $by_address[ $addr_norm ]['order_ids'][] = $order['order_id'];
-                    
-                    // Add customer name if different
-                    if ( ! empty( $order['customer'] ) && ! in_array( $order['customer'], $by_address[ $addr_norm ]['customer'] ) ) {
-                        $by_address[ $addr_norm ]['customer'][] = $order['customer'];
-                    }
-                    
-                    // Add phone if different
-                    if ( ! empty( $order['phone'] ) && ! in_array( $order['phone'], $by_address[ $addr_norm ]['phone'] ) ) {
-                        $by_address[ $addr_norm ]['phone'][] = $order['phone'];
-                    }
-                    
-                    // Combine products
-                    foreach ( $order['products'] as $pid => $data ) {
-                        if ( isset( $by_address[ $addr_norm ]['products'][ $pid ] ) ) {
-                            $by_address[ $addr_norm ]['products'][ $pid ]['qty'] += $data['qty'];
-                        } else {
-                            $by_address[ $addr_norm ]['products'][ $pid ] = $data;
-                        }
-                    }
-                }
-            }
-            
-            // Convert back to indexed array and format customer/phone for display
-            $combined_orders = array();
-            foreach ( $by_address as $addr_data ) {
-                // Format customer names (join multiple customers with " & ")
-                $addr_data['customer'] = implode( ' & ', array_filter( $addr_data['customer'] ) );
-                // Format phone numbers (join multiple with " / ")
-                $addr_data['phone'] = implode( ' / ', array_filter( $addr_data['phone'] ) );
-                $combined_orders[] = $addr_data;
-            }
-            
-            $original_count = count( $orders );
-            $combined_count = count( $combined_orders );
-            if ( $original_count > $combined_count ) {
-                subsales_log( 'INFO', 'delivery', "Combined {$original_count} orders into {$combined_count} addresses for " . $group['individual_name'] );
-            }
-            
-            $group['orders'] = $combined_orders;
-        }
-        unset( $group );
-
-        // Step 7: Geocode any orders missing coordinates before optimization
-        $geocoded_count = 0;
-        $failed_count = 0;
-        $total_missing = 0;
-        
-        // Count how many need geocoding
-        foreach ( $by_individual as $group ) {
-            foreach ( $group['orders'] as $order ) {
-                if ( $order['lat'] === null || $order['lng'] === null ) {
-                    $total_missing++;
-                }
-            }
-        }
-        
-        if ( $total_missing > 0 ) {
-            // Logged, not echoed - this lands above the doctype of the manifest
-            // the admin is about to print, and leaks customer addresses into it.
-            subsales_log( 'INFO', 'delivery', "Geocoding {$total_missing} addresses missing coordinates" );
-        }
-        
-        $geocoding_progress = 0;
+        // Anything the address book could not place exactly goes to Google -
+        // and is only accepted if Google found the actual house.
         foreach ( $by_individual as &$group ) {
             foreach ( $group['orders'] as &$order ) {
-                if ( $order['lat'] === null || $order['lng'] === null ) {
-                    if ( ! empty( $order['address'] ) ) {
-                        $geocoding_progress++;
-                        
-                        $coords = self::geocode_address( $order['address'] );
-                        if ( $coords ) {
-                            $order['lat'] = $coords['lat'];
-                            $order['lng'] = $coords['lng'];
-                            $geocoded_count++;
-                            
-                            // Note: Not adding to wp_ss_addresses as it requires structured data (street, city, zip)
-                            // Coordinates are cached in wp_order_sync_geocodes table by geocode_address() function
-                        } else {
-                            $failed_count++;
-                            $order['geocode_failed'] = true;
-                            $order['geocode_error'] = 'Could not locate address';
-                            subsales_log( 'WARNING', 'delivery', "Failed to geocode address: " . $order['address'] . " (Order ID: " . $order['order_id'] . ")" );
-                        }
-                    } else {
-                        $failed_count++;
-                        $order['geocode_failed'] = true;
-                        $order['geocode_error'] = 'Address missing or empty';
-                        subsales_log( 'WARNING', 'delivery', "Order missing address, cannot geocode (Order ID: " . $order['order_id'] . ")" );
-                    }
+                if ( null !== $order['lat'] ) {
+                    continue;
+                }
+                $why = self::locate_precisely( $order['address'], $coords );
+                if ( $coords ) {
+                    $order['lat'] = $coords['lat'];
+                    $order['lng'] = $coords['lng'];
+                } else {
+                    $order['geocode_failed'] = true;
+                    $order['geocode_error']  = $why;
                 }
             }
             unset( $order );
-        }
-        unset( $group );
-        
-        if ( $geocoded_count > 0 ) {
-            subsales_log( 'INFO', 'delivery', "Geocoded {$geocoded_count} addresses before route optimization" );
-        }
-        if ( $failed_count > 0 ) {
-            subsales_log( 'WARNING', 'delivery', "{$failed_count} orders could not be geocoded and may not be optimally routed" );
-        }
-
-        // Step 8: Optimize routes for each individual
-        foreach ( $by_individual as &$group ) {
             $group['orders'] = self::optimize_route( $group['orders'], $start_coords );
         }
         unset( $group );
 
-        // Build routes (10 stops per route, depot first)
-        $all_routes = array();
-        foreach ( $by_individual as $key => $group ) {
-            $orders = $group['orders'];
-            $individual_name = $group['individual_name'];
-            
-            // Split into routes of 10 orders each
-            $total_orders = count( $orders );
-            $routes_needed = ceil( $total_orders / 10 );
-            $last_address = null;
-            
-            for ( $i = 0; $i < $routes_needed; $i++ ) {
-                $route_orders = array_slice( $orders, $i * 10, 10 );
-                
-                // Build route URL - first route starts from depot, subsequent routes start from last address of previous route
-                $waypoints = array();
-                if ( $i === 0 ) {
-                    // First route: start from depot
-                    $waypoints[] = $start_address;
-                } else if ( $last_address !== null ) {
-                    // Subsequent routes: start from last address of previous route
-                    $waypoints[] = $last_address;
-                }
-                
-                foreach ( $route_orders as $order ) {
-                    $waypoints[] = $order['address'];
-                }
-                
-                // Remember last address for next route
-                if ( ! empty( $route_orders ) ) {
-                    $last_address = end( $route_orders )['address'];
-                }
-                
-                $route_url = 'https://www.google.com/maps/dir/' . implode( '/', array_map( 'rawurlencode', $waypoints ) );
-                
-                // Log URL length for debugging QR code scanning issues
-                $url_length = strlen( $route_url );
-                if ( $url_length > 2000 ) {
-                    subsales_log( 'WARNING', 'delivery', 'Route URL is very long (' . $url_length . ' chars) for ' . $individual_name . ' route ' . ($i + 1) . ' - QR code may be difficult to scan' );
-                }
-                
-                $all_routes[] = array(
-                    'individual' => $individual_name,
-                    'route_number' => $i + 1,
-                    'url' => $route_url,
-                    'orders' => $route_orders
-                );
-            }
-        }
-
-        subsales_log( 'INFO', 'delivery', 'Built ' . count( $all_routes ) . ' total routes' );
-
-        // Generate combined HTML for all individuals with page breaks
         $combined_html = '';
-        $individual_count = count( $by_individual );
-        $current_idx = 0;
-        
-        foreach ( $by_individual as $key => $group ) {
-            $current_idx++;
-            $is_last = ( $current_idx === $individual_count );
-            
-            $routes_for_individual = array_filter( $all_routes, function( $r ) use ( $group ) {
-                return $r['individual'] === $group['individual_name'];
-            });
-            
-            $html = self::generate_combined_manifest_html(
-                $group['orders'],
-                $group['individual_name'],
-                $start_address,
-                $delivery_date,
-                $configured_products,
-                $routes_for_individual
-            );
-            
-            // Extract body content from HTML and add page break
-            if ( preg_match( '/<body[^>]*>(.*)<\/body>/is', $html, $matches ) ) {
-                $body_content = $matches[1];
-                
-                // Add page break wrapper if not the last manifest
-                if ( ! $is_last ) {
-                    $combined_html .= '<div class="manifest-section" style="page-break-after: always;">' . $body_content . '</div>';
-                } else {
-                    $combined_html .= '<div class="manifest-section">' . $body_content . '</div>';
-                }
-            }
+        if ( ! empty( $dist['unassigned'] ) ) {
+            $combined_html .= self::unassigned_page( $dist['unassigned'], $delivery_date );
         }
-        
-        // Wrap combined content in full HTML document
-        $final_html = self::generate_combined_manifest_wrapper( $combined_html, $delivery_date );
-        
+        foreach ( $by_individual as $group ) {
+            $combined_html .= '<div class="manifest-section">' . self::generate_combined_manifest_html(
+                $group['orders'], $group['individual_name'], $start_address, $delivery_date, $configured_products, array(), $group['teams']
+            ) . '</div>';
+        }
+
         header( 'Content-Type: text/html; charset=UTF-8' );
-        echo $final_html;
+        echo self::generate_combined_manifest_wrapper( $combined_html, $delivery_date );
         exit;
     }
-    
+
+    /**
+     * One stop per house, and per unit. Two orders to the same address and the
+     * same unit are one stop; different units of one building stay separate.
+     */
+    public static function combine_stops( $orders ) {
+        $by = array();
+        foreach ( $orders as $o ) {
+            $key = strtolower( preg_replace( '/\s+/', ' ', trim( $o['address'] ) ) ) . '|' . strtolower( trim( (string) $o['unit'] ) );
+            if ( ! isset( $by[ $key ] ) ) {
+                $o['customer'] = array( $o['customer'] );
+                $o['phone']    = array( $o['phone'] );
+                $o['notes']    = '' !== $o['notes'] ? array( $o['notes'] ) : array();
+                $o['order_ids'] = array( $o['order_id'] );
+                $by[ $key ] = $o;
+                continue;
+            }
+            $s = &$by[ $key ];
+            $s['order_ids'][] = $o['order_id'];
+            foreach ( array( 'customer', 'phone' ) as $f ) {
+                if ( '' !== $o[ $f ] && ! in_array( $o[ $f ], $s[ $f ], true ) ) { $s[ $f ][] = $o[ $f ]; }
+            }
+            if ( '' !== $o['notes'] && ! in_array( $o['notes'], $s['notes'], true ) ) { $s['notes'][] = $o['notes']; }
+            foreach ( $o['products'] as $pid => $p ) {
+                if ( isset( $s['products'][ $pid ] ) ) { $s['products'][ $pid ]['qty'] += $p['qty']; } else { $s['products'][ $pid ] = $p; }
+            }
+            unset( $s );
+        }
+        $out = array();
+        foreach ( $by as $s ) {
+            $s['customer'] = implode( ' & ', array_filter( $s['customer'] ) );
+            $s['phone']    = implode( ' / ', array_filter( $s['phone'] ) );
+            $s['notes']    = implode( ' | ', $s['notes'] );
+            $out[] = $s;
+        }
+        return $out;
+    }
+
+    /**
+     * Google, but only when it found the actual house. A typo like "Easteood
+     * Dr" comes back as the middle of town - routing to that sends a kid
+     * somewhere nobody ordered. Returns '' on success, else why not.
+     */
+    private static function locate_precisely( $address, &$coords ) {
+        $coords = null;
+        if ( '' === trim( (string) $address ) ) {
+            return 'No address on the order';
+        }
+        $g = self::geocode_address( $address );
+        if ( ! $g ) {
+            return 'Address could not be found';
+        }
+        if ( ! in_array( $g['location_type'], array( 'ROOFTOP', 'RANGE_INTERPOLATED' ), true ) ) {
+            return 'Only the street or town could be found - check the house number and spelling';
+        }
+        $coords = $g;
+        return '';
+    }
+
+    /** Orders no manifest got. On paper, so nothing lives only on a screen. */
+    private static function unassigned_page( $unassigned, $delivery_date ) {
+        $h  = '<div class="manifest-section"><div class="manifest-page unassigned">';
+        $h .= '<div class="page-header"><div class="seller-name">Not on any manifest</div>' . self::date_line( $delivery_date ) . '</div>';
+        $h .= '<h1>Orders not on any manifest (' . count( $unassigned ) . ')</h1>';
+        $h .= '<p class="unassigned-note">These could not be given to a seller. Place each one with a seller (or fix the order) and print again.</p>';
+        $h .= '<table class="unassigned-table"><thead><tr><th>Why</th><th>Customer</th><th>Address</th><th>Items</th><th>Order</th></tr></thead><tbody>';
+        foreach ( $unassigned as $u ) {
+            $o = $u['order'];
+            $items = array();
+            foreach ( $o['products'] as $p ) { $items[] = intval( $p['qty'] ) . ' ' . $p['name']; }
+            $h .= '<tr><td>' . esc_html( $u['reason'] ) . '</td><td>' . esc_html( $o['customer'] ) . '</td><td>' . esc_html( self::stop_address( $o ) )
+                . '</td><td>' . esc_html( implode( ', ', $items ) ) . '</td><td>' . esc_html( $o['order_id'] ) . '</td></tr>';
+        }
+        $h .= '</tbody></table></div></div>';
+        return $h;
+    }
+
+    private static function date_line( $delivery_date ) {
+        return '' !== $delivery_date ? '<div class="page-date">Delivery ' . esc_html( date( 'D, M j, Y', strtotime( $delivery_date ) ) ) . '</div>' : '';
+    }
+
     /**
      * Generate combined manifest HTML (packing list + delivery stops)
      * 
@@ -360,244 +291,106 @@ class Subsales_Delivery {
      * @return string HTML output
      * @since 2.2.1.230
      */
-    public static function generate_combined_manifest_html( $orders, $individual_name, $start_address, $delivery_date, $configured_products, $all_routes ) {
-        $display_date = ! empty( $delivery_date ) ? date( 'm/d/Y', strtotime( $delivery_date ) ) : date( 'm/d/Y' );
-        
-        // Calculate page count: 2 packing lists + delivery stops (QR codes removed)
-        $total_pages = 2 + count( $orders );
-        
-        // Calculate product totals
+    public static function generate_combined_manifest_html( $orders, $individual_name, $start_address, $delivery_date, $configured_products, $all_routes, $teams = '' ) {
+        // Totals from the orders themselves, so a product removed from the
+        // config mid-season still counts.
         $product_totals = array();
-        foreach ( $configured_products as $pconf ) {
-            if ( isset( $pconf['id'] ) && isset( $pconf['name'] ) ) {
-                $product_totals[ $pconf['id'] ] = array( 'name' => $pconf['name'], 'qty' => 0 );
-            }
-        }
-        
-        $grand_total = 0;
+        $grand_total    = 0;
         foreach ( $orders as $order ) {
             foreach ( $order['products'] as $pid => $data ) {
-                if ( isset( $product_totals[ $pid ] ) ) {
-                    $product_totals[ $pid ]['qty'] += $data['qty'];
-                    $grand_total += $data['qty'];
-                }
+                if ( ! isset( $product_totals[ $pid ] ) ) { $product_totals[ $pid ] = array( 'name' => $data['name'], 'qty' => 0 ); }
+                $product_totals[ $pid ]['qty'] += $data['qty'];
+                $grand_total += $data['qty'];
             }
         }
 
-        // Start HTML - Note: CSS is NOT included here because this HTML fragment
-        // will be wrapped by generate_combined_manifest_wrapper() which provides the CSS
-        // Wrap in <body> so wrapper regex can extract the section
-        $html = '<body>';
-        
-        // First Packing List (PAGE 1)
-        $html .= '<div class="manifest-page packing-list">';
-        $html .= '<div class="page-header"><div class="seller-name">' . htmlspecialchars( $individual_name, ENT_QUOTES, 'UTF-8' ) . '</div></div>';
-        $html .= '<h1>Packing List</h1>';
-        $html .= '<table class="packing-table">';
-        $html .= '<thead><tr><th>Product</th><th style="width:150px;text-align:center;">Quantity</th></tr></thead>';
-        $html .= '<tbody>';
-        
-        foreach ( $product_totals as $pid => $data ) {
-            if ( $data['qty'] > 0 ) {
-                $html .= '<tr><td>' . htmlspecialchars( $data['name'], ENT_QUOTES, 'UTF-8' ) . '</td><td style="text-align:center;">' . intval( $data['qty'] ) . '</td></tr>';
-            }
-        }
-        
-        $html .= '<tr class="total-row"><td><strong>TOTAL ITEMS</strong></td><td style="text-align:center;"><strong>' . $grand_total . '</strong></td></tr>';
-        $html .= '</tbody></table>';
-        $html .= '</div>';
-        
-        // Second Packing List (PAGE 2)
-        $html .= '<div class="manifest-page packing-list">';
-        $html .= '<div class="page-header"><div class="seller-name">' . htmlspecialchars( $individual_name, ENT_QUOTES, 'UTF-8' ) . '</div></div>';
-        $html .= '<h1>Packing List</h1>';
-        $html .= '<table class="packing-table">';
-        $html .= '<thead><tr><th>Product</th><th style="width:150px;text-align:center;">Quantity</th></tr></thead>';
-        $html .= '<tbody>';
-        
-        foreach ( $product_totals as $pid => $data ) {
-            if ( $data['qty'] > 0 ) {
-                $html .= '<tr><td>' . htmlspecialchars( $data['name'], ENT_QUOTES, 'UTF-8' ) . '</td><td style="text-align:center;">' . intval( $data['qty'] ) . '</td></tr>';
-            }
-        }
-        
-        $html .= '<tr class="total-row"><td><strong>TOTAL ITEMS</strong></td><td style="text-align:center;"><strong>' . $grand_total . '</strong></td></tr>';
-        $html .= '</tbody></table>';
-        $html .= '</div>';
-        
-        // QR Code Page removed - QR codes were not scanning reliably
-        // $html .= self::generate_route_qr_page( $all_routes, $delivery_date, $individual_name );
+        $head = '<div class="page-header"><div class="seller-name">' . esc_html( $individual_name ) . '</div>'
+            . ( '' !== $teams ? '<div class="page-team">' . esc_html( $teams ) . '</div>' : '' )
+            . self::date_line( $delivery_date ) . '</div>';
 
-        // Delivery stops - compact horizontal layout, multiple per page
-        $html .= '<div class="manifest-page">';
-        $html .= '<div class="page-header"><div class="seller-name">' . htmlspecialchars( $individual_name, ENT_QUOTES, 'UTF-8' ) . '</div></div>';
-        $html .= '<h1>Delivery Stops</h1>';
-        
-        // Separate orders into bad addresses and good addresses
-        // Bad = invalid format OR geocoding failed
-        $bad_address_orders = array();
-        $good_address_orders = array();
-        
+        $packing = '<div class="manifest-page packing-list">' . $head . '<h1>Packing List</h1><table class="packing-table">'
+            . '<thead><tr><th>Product</th><th style="width:150px;text-align:center;">Quantity</th></tr></thead><tbody>';
+        foreach ( $product_totals as $data ) {
+            $packing .= '<tr><td>' . esc_html( $data['name'] ) . '</td><td style="text-align:center;">' . intval( $data['qty'] ) . '</td></tr>';
+        }
+        $packing .= '<tr class="total-row"><td><strong>TOTAL ITEMS</strong></td><td style="text-align:center;"><strong>' . $grand_total . '</strong></td></tr></tbody></table>'
+            . '<p class="packing-stops">' . count( $orders ) . ' ' . ( 1 === count( $orders ) ? 'stop' : 'stops' ) . '</p></div>';
+
+        $html = $packing . $packing; // two copies: one for the cooler, one to check against
+
+        $bad = array();
+        $good = array();
         foreach ( $orders as $order ) {
-            // Check if address is deliverable format
-            $is_deliverable = ! empty( $order['address'] ) && self::is_address_deliverable( $order['address'] );
-            
-            // Check if geocoding failed
-            $geocode_failed = ! empty( $order['geocode_failed'] );
-            
-            // Bad address if invalid format OR geocoding failed
-            if ( ! $is_deliverable || $geocode_failed ) {
-                // Tag the type of failure for display
-                if ( ! $is_deliverable ) {
-                    $order['failure_type'] = 'format';
-                    $order['failure_message'] = 'Invalid or incomplete address format';
-                } elseif ( $geocode_failed ) {
-                    $order['failure_type'] = 'geocode';
-                    $order['failure_message'] = ! empty( $order['geocode_error'] ) ? $order['geocode_error'] : 'Address could not be located';
-                }
-                $bad_address_orders[] = $order;
+            if ( ! empty( $order['geocode_failed'] ) || empty( $order['address'] ) || ! self::is_address_deliverable( $order['address'] ) ) {
+                $order['failure_message'] = ! empty( $order['geocode_error'] ) ? $order['geocode_error'] : 'Invalid or incomplete address';
+                $bad[] = $order;
             } else {
-                $good_address_orders[] = $order;
+                $good[] = $order;
             }
         }
-        
-        $total_stops = count( $orders );
-        $stop_num = 1;
-        
-        // Show bad address orders FIRST with warning banner
-        if ( count( $bad_address_orders ) > 0 ) {
-            $html .= '<div class="bad-address-warning">';
-            $html .= '<h2 style="color:#dc3545;text-align:center;border:3px solid #dc3545;padding:15px;background:#fff3cd;margin:20px 0;">⚠️ ADDRESS PROBLEMS - REVIEW BEFORE DEPARTURE ⚠️</h2>';
-            $html .= '<p style="text-align:center;font-size:16px;margin-bottom:30px;">The following ' . count( $bad_address_orders ) . ' order(s) have address issues. Contact customers to verify addresses before leaving.</p>';
-            $html .= '</div>';
-            
-            foreach ( $bad_address_orders as $order ) {
-                // Determine warning color/text based on failure type
-                $failure_type = ! empty( $order['failure_type'] ) ? $order['failure_type'] : 'unknown';
-                $failure_message = ! empty( $order['failure_message'] ) ? $order['failure_message'] : 'Address problem';
-                
-                if ( $failure_type === 'geocode' ) {
-                    // Orange for geocoding failures (address looks OK but can't be found)
-                    $border_color = '#fd7e14';
-                    $bg_color = '#fff3cd';
-                    $header_bg = '#fd7e14';
-                    $header_text = '*** ADDRESS NOT FOUND - VERIFY WITH CUSTOMER ***';
-                } else {
-                    // Red for format invalids (missing data, can't parse)
-                    $border_color = '#dc3545';
-                    $bg_color = '#fff3cd';
-                    $header_bg = '#dc3545';
-                    $header_text = '*** INVALID ADDRESS FORMAT ***';
-                }
-                
-                $html .= '<div class="delivery-stop bad-address-stop" style="border:3px solid ' . $border_color . ';background:' . $bg_color . ';">';
-                
-                // Warning header
-                $html .= '<div style="background:' . $header_bg . ';color:white;padding:10px;text-align:center;font-weight:bold;font-size:16px;margin:-15px -15px 15px -15px;">' . $header_text . '</div>';
-                
-                // Show failure details
-                $html .= '<div style="color:#dc3545;font-weight:bold;text-align:center;margin-bottom:10px;">' . htmlspecialchars( $failure_message, ENT_QUOTES, 'UTF-8' ) . '</div>';
-                
-                // Stop header with number and phone
-                $html .= '<div class="stop-header">';
-                $html .= '<div class="stop-number">Stop: ' . $stop_num . ' of ' . $total_stops . '</div>';
-                if ( ! empty( $order['phone'] ) ) {
-                    $html .= '<div class="stop-info"><strong>Phone:</strong> ' . htmlspecialchars( $order['phone'], ENT_QUOTES, 'UTF-8' ) . '</div>';
-                }
-                $html .= '</div>';
-                
-                // Customer name
-                if ( ! empty( $order['customer'] ) ) {
-                    $html .= '<div class="stop-info"><strong>Name:</strong> ' . htmlspecialchars( $order['customer'], ENT_QUOTES, 'UTF-8' ) . '</div>';
-                }
-                
-                // Address (show even if bad so they can see what the problem is)
-                $html .= '<div class="address"><strong>Address:</strong> <span style="color:#dc3545;font-weight:bold;">' . htmlspecialchars( $order['address'], ENT_QUOTES, 'UTF-8' ) . '</span></div>';
-                
-                // Products in horizontal table
-                $html .= '<div class="products-horizontal">';
-                $html .= '<table>';
-                $html .= '<thead><tr><th>Products:</th>';
-                
-                // Product names as column headers
-                foreach ( $order['products'] as $pid => $data ) {
-                    $html .= '<th>' . htmlspecialchars( $data['name'], ENT_QUOTES, 'UTF-8' ) . '</th>';
-                }
-                $html .= '</tr></thead>';
-                $html .= '<tbody><tr><td><strong>Quantity:</strong></td>';
-                
-                // Product quantities
-                foreach ( $order['products'] as $pid => $data ) {
-                    $html .= '<td>' . intval( $data['qty'] ) . '</td>';
-                }
-                
-                $html .= '</tr></tbody></table>';
-                $html .= '</div>'; // Close products-horizontal
-                $html .= '</div>'; // Close delivery-stop
-                
-                $stop_num++;
-            }
-            
-            // Add separator between bad and good addresses
-            if ( count( $good_address_orders ) > 0 ) {
-                $html .= '<div style="page-break-before:always;"></div>';
-                $html .= '<div class="manifest-page">';
-                $html .= '<div class="page-header"><div class="seller-name">' . htmlspecialchars( $individual_name, ENT_QUOTES, 'UTF-8' ) . '</div></div>';
-                $html .= '<h1>Delivery Stops (Continued)</h1>';
-            }
-        }
-        
-        // Now show good address orders
-        foreach ( $good_address_orders as $order ) {
-            $html .= '<div class="delivery-stop">';
-            
-            // Stop header with number and phone
-            $html .= '<div class="stop-header">';
-            $html .= '<div class="stop-number">Stop: ' . $stop_num . ' of ' . $total_stops . '</div>';
-            if ( ! empty( $order['phone'] ) ) {
-                $html .= '<div class="stop-info"><strong>Phone:</strong> ' . htmlspecialchars( $order['phone'], ENT_QUOTES, 'UTF-8' ) . '</div>';
-            }
-            $html .= '</div>';
-            
-            // Customer name
-            if ( ! empty( $order['customer'] ) ) {
-                $html .= '<div class="stop-info"><strong>Name:</strong> ' . htmlspecialchars( $order['customer'], ENT_QUOTES, 'UTF-8' ) . '</div>';
-            }
-            
-            // Address
-            $html .= '<div class="address"><strong>Address:</strong> ' . htmlspecialchars( $order['address'], ENT_QUOTES, 'UTF-8' ) . '</div>';
-            
-            // Products in horizontal table
-            $html .= '<div class="products-horizontal">';
-            $html .= '<table>';
-            $html .= '<thead><tr><th>Products:</th>';
-            
-            // Product names as column headers
-            foreach ( $order['products'] as $pid => $data ) {
-                $html .= '<th>' . htmlspecialchars( $data['name'], ENT_QUOTES, 'UTF-8' ) . '</th>';
-            }
-            $html .= '</tr></thead>';
-            $html .= '<tbody><tr><td><strong>Quantity:</strong></td>';
-            
-            // Product quantities
-            foreach ( $order['products'] as $pid => $data ) {
-                $html .= '<td>' . intval( $data['qty'] ) . '</td>';
-            }
-            
-            $html .= '</tr></tbody></table>';
-            $html .= '</div>'; // Close products-horizontal
-            $html .= '</div>'; // Close delivery-stop
-            
-            $stop_num++;
-        }
-        
-        $html .= '</div>'; // Close page
+        $total = count( $orders );
+        $n = 1;
 
-        $html .= '</body>';
-        
+        $html .= '<div class="manifest-page">' . $head . '<h1>Delivery Stops</h1>';
+
+        if ( $bad ) {
+            $html .= '<div class="bad-address-warning"><h2>ADDRESS PROBLEMS — SORT THESE OUT BEFORE YOU LEAVE</h2>'
+                . '<p>' . count( $bad ) . ' ' . ( 1 === count( $bad ) ? 'order' : 'orders' ) . ' could not be found on the map. Call the customer, or ask an admin.</p></div>';
+            foreach ( $bad as $order ) {
+                $html .= self::stop_html( $order, $n++, $total, $order['failure_message'] );
+            }
+        }
+
+        // QR codes: one per leg of up to 9 stops, printed at the head of the leg.
+        foreach ( $good as $i => $order ) {
+            if ( 0 === $i % 9 ) {
+                $leg  = array_slice( $good, $i, 9 );
+                $from = $n;
+                $to   = $n + count( $leg ) - 1;
+                $link = self::short_link( self::directions_url( $leg ) );
+                $qr   = self::generate_qr_data_uri( $link, 300 );
+                $html .= '<div class="leg">'
+                    . ( $qr ? '<img class="leg-qr" src="' . esc_attr( $qr ) . '" alt="">' : '' )
+                    . '<div><div class="leg-title">Stops ' . $from . ( $to > $from ? '–' . $to : '' ) . '</div>'
+                    . '<div class="leg-help">Scan for turn-by-turn directions through these stops, starting from where you are.</div>'
+                    . '<div class="leg-link">' . esc_html( preg_replace( '#^https?://(www\.)?#', '', $link ) ) . '</div></div></div>';
+            }
+            $html .= self::stop_html( $order, $n++, $total, '' );
+        }
+
+        $html .= '</div>';
         return $html;
     }
-    
+
+    private static function stop_html( $order, $n, $total, $problem ) {
+        $h = '<div class="delivery-stop' . ( $problem ? ' bad-address-stop' : '' ) . '">';
+        if ( $problem ) {
+            $h .= '<div class="problem">' . esc_html( $problem ) . '</div>';
+        }
+        $h .= '<div class="stop-header"><div class="stop-number">Stop ' . $n . ' of ' . $total . '</div>';
+        if ( '' !== (string) $order['phone'] ) {
+            $h .= '<div class="stop-info"><strong>Phone:</strong> ' . esc_html( $order['phone'] ) . '</div>';
+        }
+        $h .= '</div>';
+        if ( '' !== (string) $order['customer'] ) {
+            $h .= '<div class="stop-info"><strong>Name:</strong> ' . esc_html( $order['customer'] ) . '</div>';
+        }
+        $h .= '<div class="address"><strong>Address:</strong> ' . esc_html( self::stop_address( $order ) ) . '</div>';
+        if ( '' !== (string) ( $order['notes'] ?? '' ) ) {
+            $h .= '<div class="notes"><strong>Notes:</strong> ' . esc_html( $order['notes'] ) . '</div>';
+        }
+        $h .= '<div class="products-horizontal"><table><thead><tr><th>Products:</th>';
+        foreach ( $order['products'] as $data ) {
+            $h .= '<th>' . esc_html( $data['name'] ) . '</th>';
+        }
+        $h .= '</tr></thead><tbody><tr><td><strong>Quantity:</strong></td>';
+        foreach ( $order['products'] as $data ) {
+            $h .= '<td>' . intval( $data['qty'] ) . '</td>';
+        }
+        $h .= '</tr></tbody></table></div></div>';
+        return $h;
+    }
+
     /**
      * Generate QR code page for routes
      * 
@@ -719,7 +512,24 @@ class Subsales_Delivery {
         $css .= '.products-horizontal table { width: 100%; border-collapse: collapse; }';
         $css .= '.products-horizontal th { background: #f0f0f0; padding: 6px; text-align: center; font-size: 14px; border: 1px solid #ccc; }';
         $css .= '.products-horizontal td { padding: 6px; text-align: center; font-size: 14px; border: 1px solid #ccc; }';
-        $css .= '.page-header { position: absolute; top: 15px; right: 40px; font-size: 18px; font-weight: bold; color: #333; }';
+        // Name/team/date float beside the heading instead of sitting on top of it.
+        $css .= '.page-header { float: right; margin: 0 0 8px 16px; font-size: 18px; font-weight: bold; color: #333; text-align: right; }';
+        $css .= '.manifest-page > h1 { overflow: hidden; }';
+        $css .= '.packing-table, .bad-address-warning, .leg, .delivery-stop, .unassigned-note, .unassigned-table { clear: both; }';
+        $css .= '.page-team, .page-date { font-size: 13px; font-weight: normal; }';
+        $css .= '.packing-stops { font-size: 18px; margin-top: 12px; }';
+        $css .= '.notes { font-size: 15px; margin: 4px 0; padding: 4px 6px; border-left: 4px solid #333; background: #f5f5f5; }';
+        $css .= '.bad-address-warning { border: 3px solid #000; padding: 10px; margin: 10px 0 16px; text-align: center; }';
+        $css .= '.bad-address-warning h2 { margin: 0 0 6px; font-size: 18px; }';
+        $css .= '.problem { font-weight: bold; margin-bottom: 6px; }';
+        $css .= '.leg { display: flex; gap: 14px; align-items: center; border: 2px solid #000; padding: 8px 12px; margin: 16px 0 6px; page-break-inside: avoid; page-break-after: avoid; }';
+        $css .= '.leg-qr { width: 1.3in; height: 1.3in; image-rendering: pixelated; }';
+        $css .= '.leg-title { font-size: 20px; font-weight: bold; }';
+        $css .= '.leg-help { font-size: 13px; }';
+        $css .= '.leg-link { font-size: 12px; font-family: monospace; margin-top: 4px; }';
+        $css .= '.unassigned-note { font-size: 15px; }';
+        $css .= '.unassigned-table { width: 100%; border-collapse: collapse; font-size: 12px; }';
+        $css .= '.unassigned-table th, .unassigned-table td { border: 1px solid #999; padding: 4px 6px; text-align: left; vertical-align: top; }';
         $css .= '.seller-name { text-align: right; }';
         $css .= '.qr-page { text-align: center; padding: 20px; page-break-after: always; }';
         $css .= '.qr-container { display: inline-block; width: 45%; margin: 10px 2%; vertical-align: top; text-align: center; page-break-inside: avoid; }';
@@ -727,7 +537,9 @@ class Subsales_Delivery {
         $css .= '.qr-container img { width: 300px; height: 300px; display: block; margin: 0 auto; }';
         $css .= '.route-label { font-size: 24px; font-weight: bold; margin: 20px 0; }';
         $css .= '@media print {';
-        $css .= '  @page { size: letter; margin: 0.4in 0.5in 0.4in 0.5in; }';
+        $css .= '  @page { size: letter; margin: 0.4in 0.5in 0.5in 0.5in; @bottom-right { content: "Page " counter(page) " of " counter(pages); font: 10px Arial, sans-serif; } }';
+        $css .= '  .manifest-section { page-break-after: always; }';
+        $css .= '  .manifest-section:last-child { page-break-after: auto; }';
         $css .= '  body { margin: 0; padding: 0; }';
         $css .= '  .print-instructions { display: none; }';
         $css .= '  .manifest-page { page-break-after: always; padding: 20px 30px 10px 30px; margin: 0; }';
@@ -829,7 +641,11 @@ class Subsales_Delivery {
                     'team_id' => ! empty( $r['team_id'] ) ? intval( $r['team_id'] ) : 0,
                     'entered_by_id' => ! empty( $od['entered_by_id'] ) ? intval( $od['entered_by_id'] ) : ( ! empty( $r['user_id'] ) ? intval( $r['user_id'] ) : 0 ),
                     'created_at' => $r['created_at'],
-                    'order_date' => date( 'Y-m-d', strtotime( $r['created_at'] ) ),
+                    // created_at is UTC; the sale day is a local date. An order
+                    // taken after 7pm would otherwise land on the next day.
+                    'order_date' => get_date_from_gmt( $r['created_at'], 'Y-m-d' ),
+                    'unit' => trim( (string) ( $od['unit'] ?? ( $od['unitFloorApt'] ?? '' ) ) ),
+                    'notes' => trim( preg_replace( '/\s+/', ' ', (string) ( $od['notes'] ?? '' ) ) ),
                     'found_in_db' => ( $lat !== null && $lng !== null ), // Track if address was found in database
                     'address' => $address,
                     'customer' => ! empty( $od['customer'] ) ? $od['customer'] : '',
@@ -1552,9 +1368,13 @@ class Subsales_Delivery {
         
         if ( $column_check ) {
             // New schema with formatted_address
-            $wpdb->insert(
+            // address_hash is NOT NULL UNIQUE: without it every insert after
+            // the first failed, so nothing was ever cached.
+            $wpdb->replace(
                 $cache_table,
                 array(
+                    'address_hash'       => md5( $address_normalized ),
+                    'address_normalized' => $address_normalized,
                     'address' => $address,
                     'lat' => $coords['lat'],
                     'lng' => $coords['lng'],
@@ -1562,7 +1382,7 @@ class Subsales_Delivery {
                     'location_type' => $location_type,
                     'created_at' => current_time( 'mysql' )
                 ),
-                array( '%s', '%f', '%f', '%s', '%s', '%s' )
+                array( '%s', '%s', '%s', '%f', '%f', '%s', '%s', '%s' )
             );
         } else {
             // Legacy schema without formatted_address

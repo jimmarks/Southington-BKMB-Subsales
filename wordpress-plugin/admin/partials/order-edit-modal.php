@@ -434,7 +434,7 @@ define( 'SUBSALES_ORDER_EDIT_MODAL_RENDERED', true );
                 form.elements['order_id'].value = order.order_id || '';
                 form.elements['customer'].value = data.customer || data.customerName || '';
                 form.elements['address'].value = data.address || '';
-                form.elements['unitFloorApt'].value = data.unitFloorApt || '';
+                form.elements['unitFloorApt'].value = data.unit || data.unitFloorApt || '';
                 form.elements['cellNumber'].value = data.cellNumber || data.phone || '';
                 form.elements['donationAmount'].value = data.donationAmount || '';
                 form.elements['paymentMethod'].value = data.paymentMethod || 'cash';
@@ -632,6 +632,7 @@ define( 'SUBSALES_ORDER_EDIT_MODAL_RENDERED', true );
                 team_id: teamId,
                 customer: form.elements['customer'].value,
                 address: form.elements['address'].value,
+                unit: form.elements['unitFloorApt'].value,
                 unitFloorApt: form.elements['unitFloorApt'].value,
                 cellNumber: form.elements['cellNumber'].value,
                 donationAmount: parseFloat(form.elements['donationAmount'].value) || 0,

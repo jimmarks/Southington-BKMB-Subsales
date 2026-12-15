@@ -74,6 +74,9 @@ $start_addr = esc_attr( get_option( 'order_sync_delivery_start_address', '' ) );
     ?>
     <div class="wrap">
         <h1>Delivery</h1>
+        <?php if ( ! empty( $_GET['subsales_delivery_result'] ) ) : ?>
+            <div class="notice notice-warning"><p><?php echo esc_html( wp_unslash( $_GET['subsales_delivery_result'] ) ); ?></p></div>
+        <?php endif; ?>
         <p class="description">Delivery exports and driver manifest workflows. Donations are excluded. Addresses will be combined by normalized address. By default exports include all orders unless a delivery date is specified.</p>
         <div style="margin:12px 0; padding:12px; background:#fff; border:1px solid #e5e5e5;">
             <strong>Preflight summary</strong>
@@ -115,6 +118,18 @@ $start_addr = esc_attr( get_option( 'order_sync_delivery_start_address', '' ) );
                     <th scope="row">Starting address (depot)</th>
                     <td><input type="text" name="start_address" id="sdm_start_address" class="regular-text" value="<?php echo $start_addr; ?>" placeholder="Street, City, ZIP" required />
                     <p class="description">All routes will start from this location</p></td>
+                </tr>
+                <tr>
+                    <th scope="row">Season</th>
+                    <td><select name="season_id">
+                        <?php
+                        $cur = intval( Subsales_Database::current_season_id() );
+                        foreach ( $wpdb->get_results( "SELECT id, label FROM {$wpdb->prefix}ss_seasons ORDER BY id DESC", ARRAY_A ) as $sea ) {
+                            printf( '<option value="%d"%s>%s%s</option>', $sea['id'], selected( $cur, intval( $sea['id'] ), false ), esc_html( $sea['label'] ), $cur === intval( $sea['id'] ) ? ' (current)' : '' );
+                        }
+                        ?>
+                    </select>
+                    <p class="description">Pick an earlier season to rehearse on real orders.</p></td>
                 </tr>
                 <tr>
                     <th scope="row">Delivery date for manifest header</th>

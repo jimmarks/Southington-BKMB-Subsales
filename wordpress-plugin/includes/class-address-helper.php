@@ -536,8 +536,8 @@ class Subsales_Address_Helper {
             }
             $ek = $hn . '|' . self::street_key( $row['street'] );
             $bk = $hn . '|' . self::street_base_key( $row['street'] );
-            if ( ! isset( $exact[ $ek ] ) ) { $exact[ $ek ] = $row; }
-            if ( ! isset( $base[ $bk ] ) )  { $base[ $bk ]  = $row; }
+            $exact[ $ek ][] = $row;
+            $base[ $bk ][]  = $row;
         }
 
         self::$book_index = array( 'exact' => $exact, 'base' => $base );
@@ -594,63 +594,72 @@ class Subsales_Address_Helper {
             return $out;
         }
 
-        // Doorstep GPS, if the phone managed a reading we can trust.
-        //
-        // Not for out-of-town addresses. Those are entered later, from home -
-        // measured on real orders, two different Bristol addresses carried the
-        // SAME coordinates, and a Torrington delivery geocoded to 5 miles from
-        // Southington centre. That reading is where the seller was sitting, not
-        // where the customer lives, so using it would route the driver to the
-        // wrong town. Those addresses get geocoded into the book instead.
+        // Where to deliver comes from the address typed on the order, and only
+        // from that. The seller's GPS is where they were standing - which could
+        // be a parking lot across town - so it is never used as the location.
+        // It only feeds a suggestion for an admin fixing an unmatched address.
         $geo = isset( $data['geo'] ) && is_array( $data['geo'] ) ? $data['geo'] : null;
         $has_gps = $geo && isset( $geo['latitude'], $geo['longitude'] )
             && ( ! isset( $geo['accuracy'] ) || $geo['accuracy'] <= self::GPS_ACCURACY_LIMIT_M )
             && ! self::is_out_of_area( $address );
 
-        // Address-book match.
         $parsed = self::parse_address( $address );
         $hn     = strtoupper( trim( $parsed['house_number'] ?? '' ) );
         $street = $parsed['street'] ?? '';
-        $row    = null;
 
         if ( '' !== $hn && '' !== $street ) {
             $index = self::book_index();
             $ek    = $hn . '|' . self::street_key( $street );
             $bk    = $hn . '|' . self::street_base_key( $street );
-            if ( isset( $index['exact'][ $ek ] ) ) {
-                $row = $index['exact'][ $ek ];
-            } elseif ( isset( $index['base'][ $bk ] ) ) {
-                $row = $index['base'][ $bk ];
-            }
-        }
 
-        if ( $row && null !== $row['lat'] ) {
-            $out['source']   = 'book';
-            $out['lat']      = (float) $row['lat'];
-            $out['lng']      = (float) $row['lng'];
-            $out['book_row'] = $row;
-
-            if ( $has_gps ) {
-                $out['gap_feet'] = self::calculate_distance(
-                    (float) $row['lat'], (float) $row['lng'],
-                    (float) $geo['latitude'], (float) $geo['longitude'], 'ft'
-                );
+            // Exact street (abbreviations normalised: Dr = Drive), right town.
+            $row = self::pick_by_town( $index['exact'][ $ek ] ?? array(), $address );
+            if ( $row && null !== $row['lat'] ) {
+                $out['source']   = 'book';
+                $out['lat']      = (float) $row['lat'];
+                $out['lng']      = (float) $row['lng'];
+                $out['book_row'] = $row;
+                if ( $has_gps ) {
+                    $out['gap_feet'] = self::calculate_distance(
+                        (float) $row['lat'], (float) $row['lng'],
+                        (float) $geo['latitude'], (float) $geo['longitude'], 'ft'
+                    );
+                }
+                return $out;
             }
-            return $out;
+
+            // Same name, different street type ("Washington St" vs WASHINGTON
+            // DR, 4.6 miles apart). A different street - suggested, never used.
+            $near = self::pick_by_town( $index['base'][ $bk ] ?? array(), $address );
+            if ( $near ) {
+                $out['suggestion'] = $near;
+                return $out;
+            }
         }
 
         if ( $has_gps ) {
-            $out['source'] = 'gps';
-            $out['lat']    = (float) $geo['latitude'];
-            $out['lng']    = (float) $geo['longitude'];
-            // Nearest known house, offered as a suggestion only - never applied
-            // automatically. 287 Hitchcock Rd sits 11ft from 9 HITCHCOCK RD, and
-            // acting on that without a human sends subs to the wrong door.
-            $out['suggestion'] = self::nearest_address_to_point( $out['lat'], $out['lng'] );
-            return $out;
+            $out['suggestion'] = self::nearest_address_to_point( (float) $geo['latitude'], (float) $geo['longitude'] );
         }
-
         return $out;
+    }
+
+    /**
+     * Of the book rows sharing a house number and street, the one in the town
+     * the address names. The book holds Southington parcels plus out-of-town
+     * addresses added later, and "12 Gwen Rd, Meriden" must not land on
+     * Southington's Gwen Rd. No town named = one of ours.
+     */
+    private static function pick_by_town( $rows, $address ) {
+        $ours = array_map( 'strtolower', array_filter( self::supported_towns() ) );
+        $out_of_area = self::is_out_of_area( $address );
+        foreach ( (array) $rows as $row ) {
+            $city = strtolower( trim( (string) $row['city'] ) );
+            $in_area = '' === $city || in_array( $city, $ours, true ) || in_array( (string) $row['zip'], self::supported_zips(), true );
+            if ( $out_of_area ? ( '' !== $city && false !== stripos( $address, $city ) ) : $in_area ) {
+                return $row;
+            }
+        }
+        return null;
     }
 
     /**
