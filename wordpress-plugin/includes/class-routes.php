@@ -1365,9 +1365,8 @@ class Subsales_Routes {
 		);
 		if ( in_array( $kind, array( 'street', 'range' ), true ) ) {
 			if ( ! empty( $row['piece_id'] ) ) {
-				global $wpdb;
-				$geom = $wpdb->get_var( $wpdb->prepare( 'SELECT geom FROM ' . self::t( 'pieces' ) . ' WHERE id = %d', intval( $row['piece_id'] ) ) );
-				if ( $geom && '[]' !== $geom ) { $data['near'] = $geom; }
+				$lines = self::stretch_lines( intval( $row['piece_id'] ), ! empty( $row['whole'] ) );
+				if ( $lines ) { $data['near'] = wp_json_encode( $lines ); }
 			}
 			$data['name']       = sanitize_text_field( $row['name'] ?? '' );
 			$data['street_key'] = self::street_key( $data['name'] );
@@ -1395,6 +1394,46 @@ class Subsales_Routes {
 		}
 		$wpdb->insert( self::t( 'nosale' ), $data );
 		return intval( $wpdb->insert_id );
+	}
+
+	/**
+	 * The line(s) a street rule covers. One stretch, or the whole street: every
+	 * stretch of the same name that joins up with it (gaps under ~800 m, chained),
+	 * so all of Queen St is covered but a same-named street across town isn't.
+	 */
+	private static function stretch_lines( $piece_id, $whole ) {
+		global $wpdb;
+		$t     = self::t( 'pieces' );
+		$piece = $wpdb->get_row( $wpdb->prepare( "SELECT plan_id, street_key, geom FROM {$t} WHERE id = %d", $piece_id ), ARRAY_A );
+		if ( ! $piece ) {
+			return array();
+		}
+		$lines = json_decode( $piece['geom'], true ) ?: array();
+		if ( ! $whole ) {
+			return $lines;
+		}
+		$rest = array();
+		foreach ( $wpdb->get_results( $wpdb->prepare( "SELECT id, geom FROM {$t} WHERE plan_id = %d AND street_key = %s AND id <> %d",
+			$piece['plan_id'], $piece['street_key'], $piece_id ), ARRAY_A ) as $r ) {
+			$rest[ $r['id'] ] = json_decode( $r['geom'], true ) ?: array();
+		}
+		$touches = function( $a, $b ) {
+			foreach ( $a as $la ) { foreach ( $la as $p ) { foreach ( $b as $lb ) { foreach ( $lb as $q ) {
+				if ( abs( $p[0] - $q[0] ) * 83000 < 800 && abs( $p[1] - $q[1] ) * 111000 < 800 ) { return true; }
+			} } } }
+			return false;
+		};
+		do {
+			$grew = false;
+			foreach ( $rest as $id => $g ) {
+				if ( $touches( $lines, $g ) ) {
+					$lines = array_merge( $lines, $g );
+					unset( $rest[ $id ] );
+					$grew = true;
+				}
+			}
+		} while ( $grew );
+		return $lines;
 	}
 
 	public static function decide_nosale( $id, $decision, $who, $from_no = 0, $to_no = 0 ) {

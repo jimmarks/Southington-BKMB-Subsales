@@ -261,6 +261,7 @@
 				'<div class="ssr-row"><select id="ssr-reason">' + reasons + '</select>' +
 				'<select id="ssr-scope"><option value="permanent">For good</option><option value="season">This season only</option></select></div>' +
 				'<div class="ssr-row"><button type="button" class="button" id="ssr-ns-street">Whole street</button>' +
+				'<button type="button" class="button" id="ssr-ns-stretch">This stretch only</button></div><div class="ssr-row">' +
 				'<span class="ssr-or">or numbers</span><input type="number" id="ssr-from" placeholder="from" min="0"><input type="number" id="ssr-to" placeholder="to" min="0">' +
 				'<button type="button" class="button" id="ssr-ns-range">Just these</button></div>' +
 				'<p class="ssr-muted">One house: put the same number in both boxes.</p></fieldset>' +
@@ -285,7 +286,8 @@
 			api('nosale', { method: 'POST', body: body }).then(function () { toast('No-sale saved.'); return refresh(); })
 				.then(function () { showPiece(p.id); }).catch(fail);
 		}
-		$('#ssr-ns-street').onclick = function () { addRule({ kind: 'street' }); };
+		$('#ssr-ns-street').onclick = function () { addRule({ kind: 'street', whole: 1 }); };
+		$('#ssr-ns-stretch').onclick = function () { addRule({ kind: 'street' }); };
 		$('#ssr-ns-range').onclick = function () {
 			var f = +$('#ssr-from').value, t = +$('#ssr-to').value || f;
 			if (!f) { toast('Enter a house number.', true); return; }
