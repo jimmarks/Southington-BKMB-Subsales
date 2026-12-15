@@ -25,7 +25,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Subsales_Routes {
 
 	const FLAG            = 'subsales_routes_prototype';
-	const DB_VERSION      = '0.1.4';
+	const DB_VERSION      = '0.1.5';
 	const TARGET_OPTION   = 'subsales_routes_target';
 	const PER_KID_OPTION  = 'subsales_routes_per_kid';
 	const DEFAULT_TARGET  = 450; // median houses per team-day, 2026 season order GPS
@@ -178,6 +178,7 @@ class Subsales_Routes {
 			address_id bigint(20) unsigned DEFAULT NULL,
 			area longtext,
 			near longtext,
+			whole tinyint(1) NOT NULL DEFAULT 0,
 			reason varchar(20) NOT NULL DEFAULT 'no_solicit',
 			scope varchar(10) NOT NULL DEFAULT 'permanent',
 			season_id mediumint(9) DEFAULT NULL,
@@ -1054,13 +1055,28 @@ class Subsales_Routes {
 		foreach ( $rules as $r ) {
 			if ( $r['kind'] === 'area' ) { $areas[] = array( $r, json_decode( $r['area'], true ) ); }
 		}
+		// "Whole street" covers every house on every stretch of that street -
+		// decided per stretch, not per house, so a house set far back from the
+		// road is still on it. A same-named street across town (two Eastview
+		// Roads) is a different street and isn't joined in.
+		$whole = array();
+		foreach ( $rules as $r ) {
+			if ( 'street' !== $r['kind'] || empty( $r['whole'] ) ) { continue; }
+			$near = json_decode( (string) $r['near'], true ) ?: array();
+			foreach ( $wpdb->get_results( $wpdb->prepare( 'SELECT id, geom FROM ' . self::t( 'pieces' ) . ' WHERE plan_id = %d AND street_key = %s',
+				$plan['id'], $r['street_key'] ), ARRAY_A ) as $pc ) {
+				if ( ! $near || self::lines_touch( $near, json_decode( $pc['geom'], true ) ?: array(), 800 ) ) {
+					$whole[ intval( $pc['id'] ) ] = $r;
+				}
+			}
+		}
 		foreach ( $rows as $h ) {
 			if ( $h['major'] ) { continue; }
 			$n   = intval( $h['house_number'] );
-			$hit = null;
-			foreach ( $rules as $r ) {
+			$hit = $whole[ intval( $h['piece_id'] ) ] ?? null;
+			foreach ( ( $hit ? array() : $rules ) as $r ) {
 				if ( $r['kind'] === 'house' && intval( $r['address_id'] ) === intval( $h['address_id'] ) ) { $hit = $r; break; }
-				if ( $r['kind'] === 'street' && $r['street_key'] === $h['street_key'] && self::near_rule( $r, (float) $h['lng'], (float) $h['lat'] ) ) { $hit = $r; break; }
+				if ( $r['kind'] === 'street' && empty( $r['whole'] ) && $r['street_key'] === $h['street_key'] && self::near_rule( $r, (float) $h['lng'], (float) $h['lat'] ) ) { $hit = $r; break; }
 				if ( $r['kind'] === 'range' && $r['street_key'] === $h['street_key'] && $n >= intval( $r['from_no'] ) && $n <= intval( $r['to_no'] ) && self::near_rule( $r, (float) $h['lng'], (float) $h['lat'] ) ) { $hit = $r; break; }
 			}
 			if ( ! $hit ) {
@@ -1368,6 +1384,7 @@ class Subsales_Routes {
 				$lines = self::stretch_lines( intval( $row['piece_id'] ), ! empty( $row['whole'] ) );
 				if ( $lines ) { $data['near'] = wp_json_encode( $lines ); }
 			}
+			$data['whole'] = ! empty( $row['whole'] ) ? 1 : 0;
 			$data['name']       = sanitize_text_field( $row['name'] ?? '' );
 			$data['street_key'] = self::street_key( $data['name'] );
 			if ( $data['street_key'] === '' ) {
@@ -1401,6 +1418,14 @@ class Subsales_Routes {
 	 * stretch of the same name that joins up with it (gaps under ~800 m, chained),
 	 * so all of Queen St is covered but a same-named street across town isn't.
 	 */
+	/** Do two sets of lines come within $m metres of each other (point to point)? */
+	public static function lines_touch( $a, $b, $m ) {
+		foreach ( (array) $a as $la ) { foreach ( (array) $la as $p ) { foreach ( (array) $b as $lb ) { foreach ( (array) $lb as $q ) {
+			if ( abs( $p[0] - $q[0] ) * 83000 < $m && abs( $p[1] - $q[1] ) * 111000 < $m ) { return true; }
+		} } } }
+		return false;
+	}
+
 	private static function stretch_lines( $piece_id, $whole ) {
 		global $wpdb;
 		$t     = self::t( 'pieces' );
@@ -1417,12 +1442,7 @@ class Subsales_Routes {
 			$piece['plan_id'], $piece['street_key'], $piece_id ), ARRAY_A ) as $r ) {
 			$rest[ $r['id'] ] = json_decode( $r['geom'], true ) ?: array();
 		}
-		$touches = function( $a, $b ) {
-			foreach ( $a as $la ) { foreach ( $la as $p ) { foreach ( $b as $lb ) { foreach ( $lb as $q ) {
-				if ( abs( $p[0] - $q[0] ) * 83000 < 800 && abs( $p[1] - $q[1] ) * 111000 < 800 ) { return true; }
-			} } } }
-			return false;
-		};
+		$touches = function( $a, $b ) { return Subsales_Routes::lines_touch( $a, $b, 800 ); };
 		do {
 			$grew = false;
 			foreach ( $rest as $id => $g ) {
