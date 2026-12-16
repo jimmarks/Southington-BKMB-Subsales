@@ -27,6 +27,14 @@ class Subsales_Dev_Portal {
 	public static function init() {
 		add_action( 'wp', array( __CLASS__, 'catch_request' ), 1 );
 		add_action( 'rest_api_init', array( __CLASS__, 'register_routes' ) );
+		// The dev app can run against a practice season (option
+		// subsales_dev_season) instead of the live one, so trying things
+		// never touches this season's teams, orders or totals. Only for
+		// requests from the dev page, signed in as a Sales Maps tester.
+		if ( ! empty( $_SERVER['HTTP_X_SUBSALES_DEV'] ) && get_option( 'subsales_dev_season' )
+			&& Subsales_Routes::is_tester( intval( $_SERVER['HTTP_X_USER_ID'] ?? 0 ) ) ) {
+			add_filter( 'pre_option_subsales_current_season_id', function() { return intval( get_option( 'subsales_dev_season' ) ); } );
+		}
 	}
 
 	public static function register_routes() {
@@ -98,7 +106,7 @@ class Subsales_Dev_Portal {
 			// No service worker here: nothing cached, nothing that could touch /portal/.
 			. "if('serviceWorker' in navigator){navigator.serviceWorker.register=function(){return Promise.reject(new Error('dev: no service worker'));};}"
 			// Sign-in goes to the testers-only dev endpoint.
-			. "(function(){var f=window.fetch;window.fetch=function(u,o){if(typeof u==='string'&&/\\/auth\\/login(\\?|$)/.test(u)){u=u.replace(/\\/auth\\/login/,'/routes/dev-login');}return f.call(this,u,o);};})();"
+			. "(function(){var f=window.fetch;window.fetch=function(u,o){if(typeof u==='string'&&/\\/auth\\/login(\\?|$)/.test(u)){u=u.replace(/\\/auth\\/login/,'/routes/dev-login');}if(typeof u==='string'&&(u.charAt(0)==='/'||u.indexOf(location.origin)===0)){o=o||{};var h=new Headers(o.headers||{});h.set('X-Subsales-Dev','1');o.headers=h;}return f.call(this,u,o);};})();"
 			. 'window.SUBSALES_PWA_CONFIG = ' . wp_json_encode( $settings ) . ';'
 			. 'window.SSR_ROUTE = ' . wp_json_encode( array( 'api' => esc_url_raw( rest_url( 'order-manager/v1/routes/driver/' ) ) ) ) . ';'
 			. '</script>';
